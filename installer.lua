@@ -3,7 +3,7 @@ local component  = require("component")
 local filesystem = require("filesystem")
 local shell      = require("shell")
 
-local BASE_URL = "https://raw.githubusercontent.com/sutang1062494883/SpaceElevatorControl/master/"
+local BASE_URL = "https://raw.githubusercontent.com/sutang1062494883/GTNH-SpaceElevatorControl/master/"
 
 local FILE_LIST = {
     "config.lua", "utils.lua", "stock.lua", "hardware.lua",

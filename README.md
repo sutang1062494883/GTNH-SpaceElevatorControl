@@ -1,4 +1,4 @@
-# SpaceElevatorControl 太空电梯总控
+# GTNH-SpaceElevatorControl 太空电梯总控
 
 GTNH 星际模组（GTNH-Intergalactic）太空电梯的 OpenComputers 总控系统：
 泵模块（流体）+ 矿机模块（物品）+ 采矿无人机自动物流，GPU 触屏 GUI，
@@ -16,7 +16,7 @@ GTNH 星际模组（GTNH-Intergalactic）太空电梯的 OpenComputers 总控系
 ## 安装
 
 ```
-wget https://raw.githubusercontent.com/sutang1062494883/SpaceElevatorControl/master/installer.lua
+wget https://raw.githubusercontent.com/sutang1062494883/GTNH-SpaceElevatorControl/master/installer.lua
 installer
 elevator_control/start
 ```
