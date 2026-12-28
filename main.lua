@@ -1,143 +1,205 @@
 -- main.lua
--- 太空电梯总控入口
-local srcPath = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
+-- 太空电梯总控 v2 入口：装配后端/前端，事件循环，tick 与限频渲染。
+-- 循环每轮调用 b.tick(now)（后端内部按各子系统间隔门控），渲染限频 ~4fps 或脏时。
+-- 每个事件 handler 独立 xpcall；异常计数 + 告警后循环继续；interrupted 时保存并退出。
+local unpack = table.unpack or unpack
+
+local srcPath = (debug.getinfo(1, "S") and debug.getinfo(1, "S").source or ""):gsub("^@", "")
 local appDir = srcPath:match("^(.*)[/\\][^/\\]*$") or ""
 if appDir ~= "" then
-    package.path = appDir .. "/?.lua;" .. appDir .. "/?/init.lua;" .. package.path
+    package.path = appDir .. "/?.lua;" .. appDir .. "/?/init.lua;"
+        .. appDir .. "/backend/?.lua;" .. appDir .. "/frontend/?.lua;"
+        .. package.path
 end
 
-local computer = require("computer")
-local event = require("event")
-local cfgModule = require("config")
-local CONFIG = cfgModule.CONFIG
-local UI = require("ui_config")
-local stock = require("stock")
-local hardware = require("hardware")
-local targets = require("targets")
-local scheduler = require("scheduler")
-local report = require("report")
-local persistence = require("persistence")
-local ui_draw = require("ui_draw")
-local interaction = require("interaction")
+local cfg = require("config")
 
-local function saveConfig()
-    local ok, err = persistence.saveConfig(targets.serialize())
-    if not ok then UI.appendLog("[错误] 配置保存失败: " .. tostring(err)) end
+local M = {}
+
+local function makeEnv()
+    local env = {}
+    local function safeRequire(name)
+        local ok, mod = pcall(require, name)
+        if ok then return mod end
+        return nil
+    end
+    env.component = safeRequire("component")
+    env.event = safeRequire("event")
+    env.computer = safeRequire("computer")
+    env.filesystem = safeRequire("filesystem")
+    env.sides = safeRequire("sides")
+    env.unicode = safeRequire("unicode")
+    return env
+end
+M.makeEnv = makeEnv
+
+local function loadFrontend(opts)
+    if opts and opts.headless then return nil end
+    if opts and opts.frontend then return opts.frontend end
+    local ok, fe = pcall(require, "frontend")
+    if ok and type(fe) == "table" and type(fe.new) == "function" then return fe end
+    return nil
 end
 
-local function saveHistory()
-    local ok, err = persistence.saveHistory(report.collectSaveData())
-    if not ok then UI.appendLog("[错误] 历史保存失败: " .. tostring(err)) end
+local function showExitMessage(gpu)
+    if not gpu then return end
+    pcall(function()
+        gpu.setActiveBuffer(0)
+        gpu.setBackground(0x000000)
+        gpu.setForeground(0xFFFFFF)
+        local w, h = gpu.getResolution()
+        w = tonumber(w) or 80
+        h = tonumber(h) or 25
+        gpu.fill(1, 1, w, h, " ")
+        gpu.set(1, 1, "系统已退出：配置与历史数据已保存")
+    end)
 end
 
-local function mainLoop()
-    UI.lastTick = computer.uptime()
-    UI._lastPersistSave = 0
-    UI._lastStockQuery = 0
-    while true do
-        local eventName, _, arg1, arg2 = event.pull(1)
-        if eventName == "touch" then
-            interaction.handleClick(arg1, arg2)
-        elseif eventName == "key_down" then
-            interaction.onKey(arg1, arg2)
-        elseif eventName == "interrupted" then
-            scheduler.stop()
-            saveConfig()
-            saveHistory()
-            UI.gpu.setBackground(0x000000)
-            UI.gpu.setForeground(0xffffff)
-            UI.gpu.fill(1, 1, UI.W, UI.H, " ")
-            UI.gpu.set(1, 1, "系统已退出，配置与历史数据已保存")
-            return
+-- 运行主循环；返回 {backend, frontend, reason, loops}
+function M.run(env, opts)
+    env = env or makeEnv()
+    opts = opts or {}
+    local computer = env.computer
+    local event = env.event
+    local Backend = require("backend")
+
+    local b = Backend.new(env)
+    local bootOk, bootErr = pcall(b.boot)
+    if not bootOk then
+        b.noteTickError("boot 异常: " .. tostring(bootErr))
+    end
+
+    local gpu = nil
+    do
+        local okG, g = pcall(function() return env.component and env.component.gpu end)
+        if okG then gpu = g end
+    end
+
+    local f = nil
+    local frontend = loadFrontend(opts)
+    if frontend then
+        local okF, errF = pcall(function()
+            f = frontend.new(gpu, b, env)
+            if f and f.init then f.init() end
+        end)
+        if not okF then
+            b.noteRenderError("前端初始化失败: " .. tostring(errF))
+            f = nil
         end
-
-        -- 图表详情 20 秒自动返回总览
-        if UI.currentTab == "overview" and UI.chartMode == "detail"
-            and computer.uptime() - UI.detailSwitchTime >= 20 then
-            UI.chartMode = "overview"
-            UI.currentDetailKey = nil
-        end
-
-        local now = computer.uptime()
-        if now - UI.lastTick >= CONFIG.CHECK_INTERVAL then
-            UI.lastTick = now
-            local ok, err = pcall(function()
-                if now - UI._lastStockQuery >= CONFIG.STOCK_QUERY_INTERVAL then
-                    UI._lastStockQuery = now
-                    stock.prefetchFluids()
-                end
-                hardware.rescanIfDue()
-                local logs = targets.reconcile(targets.scanME(hardware.getMaintainers()))
-                if #logs > 0 then
-                    for _, m in ipairs(logs) do UI.appendLog(m) end
-                    saveConfig()
-                end
-                scheduler.tick()
-                report.sampleFluidHistory()
-                report.aggregateReportData()
-                if now - UI._lastPersistSave >= CONFIG.PERSIST_SAVE_INTERVAL then
-                    UI._lastPersistSave = now
-                    saveHistory()
-                end
-            end)
-            if not ok then UI.appendLog("[错误] 运行异常: " .. tostring(err)) end
-        end
-        ui_draw.renderAll()
-    end
-end
-
-local function main()
-    local maxW, maxH = UI.gpu.maxResolution()
-    UI.gpu.setResolution(math.min(maxW, 160), math.min(maxH, 50))
-    ui_draw.calculateLayout()
-    if UI.W < 100 or UI.H < 30 then
-        UI.appendLog("[警告] 分辨率过低（建议T3显卡+屏幕 160x50），布局可能显示不全")
-    end
-
-    local stockOk, stockMsg = stock.initialize()
-    UI.appendLog(stockMsg)
-    local scan = hardware.scan()
-    UI.appendLog(string.format("[扫描] 泵%d 矿机%d 转运器%d 维护器%d",
-        scan.pumps, scan.miners, scan.transposers, scan.maintainers))
-    if scan.pumps == 0 and scan.miners == 0 then
-        UI.appendLog("[警告] 未检测到泵/矿机模块，请检查适配器连接")
-    end
-    hardware.setPumpBatch(CONFIG.PUMP_BATCH)
-    hardware.setMinerOC(CONFIG.minerOC())
-
-    -- 加载持久化目标配置，再与 ME 对账
-    local saved = persistence.loadConfig()
-    if saved then
-        targets.load(saved)
-        UI.appendLog("[系统] 已加载目标配置 " .. #targets.list() .. " 个")
-    end
-    local logs = targets.reconcile(targets.scanME(hardware.getMaintainers()))
-    for _, m in ipairs(logs) do UI.appendLog(m) end
-    saveConfig()
-
-    -- 加载历史数据
-    local history = persistence.loadHistory()
-    if history then
-        report.applyLoadData(history)
-        UI.appendLog("[系统] 历史数据已恢复")
     else
-        report.initTimeBase()
+        b.log("[警告] 前端模块不可用，以无头模式运行")
     end
-    stock.prefetchFluids()
-    scheduler.updateRatios()
-    report.sampleFluidHistory(true)
 
-    UI.appendLog("[系统] 太空电梯总控加载完成")
-    UI.appendLog("[提示] 点击【启动系统】开始自动调度")
-    UI.appendLog("[提示] 【目标设置】页可添加/编辑目标，ME目标自动发现")
-    ui_draw.renderAll(true)
-    mainLoop()
+    local PULL_TIMEOUT = tonumber(opts.pullTimeout) or 0.5
+    local RENDER_INTERVAL = tonumber(opts.renderInterval) or 0.25
+    local maxLoops = tonumber(opts.maxLoops)
+    local loops = 0
+    local stopReason = nil
+
+    local function currentTime()
+        if computer and type(computer.uptime) == "function" then
+            local ok, t = pcall(computer.uptime)
+            if ok and tonumber(t) then return tonumber(t) end
+        end
+        return 0
+    end
+
+    local function handlerErr(err)
+        return tostring(err)
+    end
+
+    local function tryRender()
+        if not f or not f.render then return end
+        local ok, err = pcall(function()
+            local snap = b.snapshot()
+            f.render(snap)
+        end)
+        if not ok then
+            b.noteRenderError(tostring(err))
+        end
+    end
+
+    local function safeCall(fn)
+        local ok, err = xpcall(fn, handlerErr)
+        if not ok then b.noteRenderError(tostring(err)) end
+    end
+
+    -- 首帧
+    local dirty = true
+    if f then
+        tryRender()
+        dirty = false
+    end
+    local lastRender = currentTime()
+
+    while true do
+        loops = loops + 1
+        if maxLoops and loops > maxLoops then
+            stopReason = "maxLoops"
+            break
+        end
+
+        local gotName, a1, a2, a3 = nil, nil, nil, nil
+        if event and type(event.pull) == "function" then
+            local r = cfg.pack(pcall(event.pull, PULL_TIMEOUT))
+            if r[1] then
+                gotName, a1, a2, a3 = r[2], r[3], r[4], r[5]
+            else
+                b.noteTickError("event.pull 异常: " .. tostring(r[2]))
+            end
+        end
+
+        if gotName == "touch" then
+            if f and f.touch then safeCall(function() f.touch(a1, a2) end) end
+            dirty = true
+        elseif gotName == "key_down" then
+            if f and f.key then safeCall(function() f.key(a2, a3) end) end
+            dirty = true
+        elseif gotName == "component_added" or gotName == "component_removed" then
+            local okE, errE = pcall(b.onEvent, gotName, a1, a2)
+            if not okE then b.noteTickError("onEvent 异常: " .. tostring(errE)) end
+            dirty = true
+        elseif gotName == "interrupted" then
+            stopReason = "interrupted"
+            break
+        end
+
+        local now = currentTime()
+
+        local okTick, errTick = pcall(b.tick, now)
+        if not okTick then b.noteTickError("tick 异常: " .. tostring(errTick)) end
+
+        if f and (dirty or (now - lastRender) >= RENDER_INTERVAL) then
+            tryRender()
+            lastRender = now
+            dirty = false
+        end
+    end
+
+    pcall(b.shutdown)
+    if f and f.shutdown then pcall(f.shutdown, f) end
+    showExitMessage(gpu)
+
+    return {backend = b, frontend = f, reason = stopReason or "unknown", loops = loops}
 end
 
-local ok, err = xpcall(main, debug.traceback)
-if not ok then
-    UI.gpu.setBackground(0x000000)
-    UI.gpu.setForeground(0xff0000)
-    UI.gpu.fill(1, 1, UI.W, UI.H, " ")
-    UI.gpu.set(1, 1, "程序崩溃: " .. tostring(err))
+if not _G.ELEVATOR_NO_AUTORUN then
+    local ok, err = xpcall(function() M.run() end, debug.traceback)
+    if not ok then
+        pcall(function()
+            local component = require("component")
+            local gpu = component.gpu
+            if not gpu then return end
+            gpu.setActiveBuffer(0)
+            gpu.setBackground(0x000000)
+            gpu.setForeground(0xFF0000)
+            local w, h = gpu.getResolution()
+            w = tonumber(w) or 80
+            h = tonumber(h) or 25
+            gpu.fill(1, 1, w, h, " ")
+            gpu.set(1, 1, "程序崩溃: " .. tostring(err))
+        end)
+    end
 end
+
+return M
