@@ -21,7 +21,7 @@ M.CONFIG_NAMES = {
     { name = "SWITCH_MARGIN", label = "目标切换系数", def = 0.8, range = "0.001 至 1",
         help = "未达标时，新库存比低于当前的 %s 倍才切换。", edit = "修改系数" },
     { name = "STOP_TIMEOUT", label = "停机超时", def = 30, range = "1 至 3600 秒", unit = " 秒",
-        help = "切换前等待 %s 秒仍未停机，判定停机超时。", edit = "修改超时" },
+        help = "超时 %s 秒；许可已关且仍在收尾时，超时下限为 75 秒。", edit = "修改超时" },
     { name = "SAMPLE_INTERVAL", label = "库存采样间隔", def = 120, range = "1 至 86400 秒", unit = " 秒",
         help = "每隔 %s 秒记录一次库存，用于绘制趋势图。", edit = "修改间隔" },
     { name = "ROTATE_SECONDS", label = "自动轮播", def = 10, range = "关闭 / 10 秒",

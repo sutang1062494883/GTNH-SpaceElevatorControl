@@ -121,6 +121,20 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
         side.retryStop, side.active, side.switching = not ok, nil, nil
     end
 
+    local function stopped(group, sw)
+        local pending
+        if sw then sw.deadline = sw.start + CONFIG.STOP_TIMEOUT end
+        for _, rec in ipairs(group) do
+            local ok, allowed = devices.safe(rec, "isWorkAllowed")
+            if not ok or allowed ~= false then return false, rec.label .. " 未确认禁用", rec end
+            local read, active = devices.safe(rec, "isMachineActive")
+            if not read or type(active) ~= "boolean" then return false, rec.label .. " 无法确认停机", rec end
+            if active then pending = rec end
+        end
+        if pending and sw then sw.deadline = sw.start + Watchdog.stopTimeout(true, false) end
+        return not pending, nil, pending
+    end
+
     local function tickFluid(t)
         local pumps = liveDevices("pump")
         if #pumps == 0 then
@@ -144,15 +158,12 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
                 writeLog("[调度] 目标已变更，取消切换：" .. sw.label)
                 if fluid.retryStop then return end
             else
-                for _, rec in ipairs(pumps) do
-                    local ok, active = devices.safe(rec, "isMachineActive")
-                    local read, allowed = devices.safe(rec, "isWorkAllowed")
-                    if not ok or not read or active ~= false or allowed ~= false then
-                        if t >= sw.deadline then
-                            retry(fluid, target, "切换前停机超时", rec, "STOP_TIMEOUT", sw.start)
-                        end
-                        return
+                local ready, reason, rec = stopped(pumps, sw)
+                if not ready then
+                    if t >= sw.deadline then
+                        retry(fluid, target, reason or "切换前停机超时", rec, "STOP_TIMEOUT", sw.start)
                     end
+                    return
                 end
                 local ok, err = gtapi.setForKind("pump", "planet", sw.level)
                 if ok then ok, err = gtapi.setForKind("pump", "gas", sw.code) end
@@ -334,18 +345,6 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
             "物品侧：" .. reason, "sched:item:" .. code)
     end
 
-    local function stopped(miners)
-        local ready = true
-        for _, rec in ipairs(miners) do
-            local ok, allowed = devices.safe(rec, "isWorkAllowed")
-            if not ok or allowed ~= false then return false, rec.label .. " 未确认禁用" end
-            local read, active = devices.safe(rec, "isMachineActive")
-            if not read or type(active) ~= "boolean" then return false, rec.label .. " 无法确认停机" end
-            if active then ready = false end
-        end
-        return ready
-    end
-
     local function verify(miners, transposers, target, enabled)
         if not enabled then
             local ready, reason = stopped(miners)
@@ -465,9 +464,9 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
             if not ok then failMiners("MINER_VERIFY", err) end
             return
         end
-        local ready, reason = stopped(miners)
+        local ready, reason, pending = stopped(miners, sw)
         if not ready then
-            if t >= sw.deadline then failMiners("SWITCH_TIMEOUT", reason or "停机等待超时") end
+            if t >= sw.deadline then failMiners("SWITCH_TIMEOUT", reason or "停机等待超时", pending) end
             return
         end
         local function guard()

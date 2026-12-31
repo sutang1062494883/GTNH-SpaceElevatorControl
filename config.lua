@@ -13,7 +13,7 @@ local DEFAULTS = {
     ITEM_RESTART_PERCENT = 90,
     CHECK_INTERVAL = 10,          -- 调度检查间隔（秒）
     SWITCH_MARGIN = 0.8,          -- 防抖：当前未达标时新目标 ratio 须 < 当前*此值
-    STOP_TIMEOUT = 30,            -- 停机等待上限（秒）
+    STOP_TIMEOUT = 30,            -- 基础停机超时（秒），已关闭许可的运行中设备至少留 75 秒收尾
     START_TIMEOUT = 30,
     RETRY_LIMIT = 3,
     SUSPEND_SECONDS = 300,
@@ -74,6 +74,7 @@ end
 reset()
 
 local CONST = {
+    APP_VERSION = "2.7",
     DRONE_ITEM = "gtnhintergalactic:item.MiningDrone",
     SEMANTICS = {"planet", "gas", "batch", "distance", "parallels"},
     SEMANTIC_SET = {planet = true, gas = true, batch = true, distance = true, parallels = true},

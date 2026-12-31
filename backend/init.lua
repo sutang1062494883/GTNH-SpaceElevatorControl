@@ -214,7 +214,7 @@ function Backend.new(env)
             end
             return ok
         end
-        appendLog("[系统] 太空电梯总控 v2.6.1 启动")
+        appendLog("[系统] 太空电梯总控 v" .. cfg.CONST.APP_VERSION .. " 启动")
 
         step("config.load", function()
             local saved = persistence.loadConfig()
@@ -485,7 +485,7 @@ function Backend.new(env)
         for i, line in ipairs(state.logs) do logsCopy[i] = line end
 
         return {
-            version = "2.6.1",
+            version = cfg.CONST.APP_VERSION,
             time = now,
             running = state.running and true or false,
             devices = devicesSnap, ports = ports.snapshot(), itemNetwork = stock.status(),
@@ -523,7 +523,7 @@ function Backend.new(env)
     commands.stop = function()
         state.running = false
         scheduler.stop()
-        appendLog("[系统] 调度已停止，设备已停机")
+        appendLog("[系统] 调度已停止，已请求设备停机")
         return true
     end
 

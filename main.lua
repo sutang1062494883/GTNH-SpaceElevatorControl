@@ -1,13 +1,13 @@
 -- main.lua
--- 太空电梯总控 v2.6.1：输入和后端调度优先，空闲时分批预绘制。
+-- 太空电梯总控：输入和后端调度优先，空闲时分批预绘制。
 -- 每个事件 handler 独立 xpcall；异常计数 + 告警后循环继续；interrupted 时保存并退出。
 local autorun = not _G.ELEVATOR_NO_AUTORUN
 local traceback = debug and debug.traceback or tostring
+local prefix = "[Elevator] "
 local function progress(stage)
-    if autorun then pcall(print, "[Elevator v2.6.1] " .. stage) end
+    if autorun then pcall(print, prefix .. stage) end
 end
 
-progress("main.lua")
 local info = debug and debug.getinfo and debug.getinfo(1, "S")
 local source = (info and info.source or ""):gsub("^@", "")
 local appDir = source:match("^(.*)[/\\][^/\\]*$")
@@ -70,6 +70,9 @@ end
 
 -- 运行主循环；返回 {backend, frontend, reason, loops}
 function M.run(env, opts)
+    local cfg = require("config")
+    prefix = "[Elevator v" .. cfg.CONST.APP_VERSION .. "] "
+    progress("main.lua")
     env = env or makeEnv()
     opts = opts or {}
     local computer = env.computer
@@ -77,7 +80,6 @@ function M.run(env, opts)
     assert(event and event.pull, "OpenOS event.pull 不可用")
     assert(computer and computer.uptime, "OpenOS computer.uptime 不可用")
     progress("backend")
-    local cfg = require("config")
     local Backend = require("backend")
     progress("frontend")
     local frontend = loadFrontend(opts)
@@ -225,7 +227,7 @@ if autorun then
     package.path = originalPath
     if not ok then
         pcall(function() require("component").gpu.setActiveBuffer(0) end)
-        error("[Elevator v2.6.1] " .. tostring(err), 0)
+        error(prefix .. tostring(err), 0)
     end
 end
 

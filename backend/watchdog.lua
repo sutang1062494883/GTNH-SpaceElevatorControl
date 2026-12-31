@@ -2,6 +2,14 @@ local cfg = require("config")
 local CONFIG = cfg.CONFIG
 local M = {}
 
+function M.stopTimeout(active, allowed)
+    if active == true and allowed == false then
+        -- 关许可只阻止下一轮，当前 64 秒配方还需收尾和状态轮询时间。
+        return math.max(CONFIG.STOP_TIMEOUT, 75)
+    end
+    return CONFIG.STOP_TIMEOUT
+end
+
 local function detail(rec, target, reason, elapsed, retries, untilTime)
     local f = rec and rec.feedback or {}
     return {
@@ -99,12 +107,14 @@ local function new(devices, alerts, log)
         if not stop then return end
         if f.active == false and f.allowed == false then return end
         if f.active == nil or f.allowed == nil then return true end
-        f.status = "停机中"
-        if now - stop.start >= CONFIG.STOP_TIMEOUT then
+        f.status = f.allowed and "停机中" or "收尾中"
+        if now - stop.start >= M.stopTimeout(f.active, f.allowed) then
             f.status, f.problem = "停机超时", true
             if not stop.warned[rec.address] then
                 stop.warned[rec.address] = true
-                raise(rec, stop.target, "STOP_TIMEOUT", "error", "关闭许可后未停机", now - stop.start, 0, "请检查工作许可")
+                local reason = f.allowed and "工作许可未关闭" or "本轮工作收尾超时"
+                local action = f.allowed and "请检查工作许可" or "请检查配方进度"
+                raise(rec, stop.target, "STOP_TIMEOUT", "error", reason, now - stop.start, 0, action)
             end
         end
         return true
@@ -222,7 +232,7 @@ local function new(devices, alerts, log)
                         local ok, err = restart(rec, true)
                         if not ok then raise(rec, target, "RETRY_BLOCKED", "error", err, now - node.start, node.retries, "单机复检失败") end
                         watch.nodes[rec.address] = {start = now, retries = node.retries, rec = rec, probation = node.probation, failedSince = node.failedSince}
-                    elseif now - node.start >= CONFIG.STOP_TIMEOUT then
+                    elseif now - node.start >= M.stopTimeout(f.active, f.allowed) then
                         node.stopping = nil
                         faults[#faults+1] = {rec=rec, node=node, code="STOP_TIMEOUT", reason="重试前停机超时"}
                     end
@@ -301,4 +311,5 @@ local function new(devices, alerts, log)
     return self
 end
 
-return {new = new}
+M.new = new
+return M
