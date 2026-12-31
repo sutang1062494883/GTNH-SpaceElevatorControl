@@ -1,359 +1,228 @@
-local unpack = table.unpack or unpack
--- pages/targets.lua
--- 目标页 + 流体选择器（带搜索）/新增物品 模态内容。
--- 内置静态流体目录为 v1 FLUID_DEFS 的纯数据只读拷贝（40 项，不 require config），供搜索选择。
-
 local Theme = require("theme")
-local Widgets = require("widgets")
-
+local W = require("widgets")
+local C, rect = Theme.C, W.rect
+local Mining = require("mining")
 local M = {}
 
--- key=流体名, label=显示名, planet=星球类型, gas=气体类型（与旧版 FLUID_DEFS 对齐）
-M.FLUIDS = {
-    { key = "liquidair", label = "液态空气", planet = 8, gas = 2 },
-    { key = "helium", label = "氦", planet = 5, gas = 4 },
-    { key = "fluorine", label = "氟", planet = 7, gas = 2 },
-    { key = "unknowwater", label = "不明液体", planet = 8, gas = 4 },
-    { key = "hydrofluoricacid_gt5u", label = "氢氟酸", planet = 7, gas = 1 },
-    { key = "sulfuricacid", label = "硫酸", planet = 4, gas = 1 },
-    { key = "oil", label = "石油", planet = 4, gas = 3 },
-    { key = "ic2distilledwater", label = "蒸馏水", planet = 8, gas = 5 },
-    { key = "chlorobenzene", label = "氯苯", planet = 2, gas = 1 },
-    { key = "helium-3", label = "氦-3", planet = 5, gas = 2 },
-    { key = "deuterium", label = "氘", planet = 6, gas = 1 },
-    { key = "tritium", label = "氚", planet = 6, gas = 2 },
-    { key = "lava", label = "岩浆", planet = 3, gas = 3 },
-    { key = "methane", label = "甲烷", planet = 5, gas = 9 },
-    { key = "ethylene", label = "乙烯", planet = 6, gas = 5 },
-    { key = "molten.iron", label = "熔融铁", planet = 4, gas = 2 },
-    { key = "molten.copper", label = "熔融铜", planet = 8, gas = 3 },
-    { key = "molten.tin", label = "熔融锡", planet = 8, gas = 7 },
-    { key = "molten.lead", label = "熔融铅", planet = 4, gas = 5 },
-    { key = "argon", label = "氩", planet = 5, gas = 7 },
-    { key = "radon", label = "氡", planet = 8, gas = 6 },
-    { key = "krypton", label = "氪", planet = 5, gas = 8 },
-    { key = "xenon", label = "氙", planet = 6, gas = 4 },
-    { key = "endergoo", label = "末影黏浆", planet = 3, gas = 1 },
-    { key = "liquid_extra_heavy_oil", label = "极重油", planet = 3, gas = 2 },
-    { key = "gas_natural_gas", label = "天然气", planet = 3, gas = 4 },
-    { key = "liquid_heavy_oil", label = "重油", planet = 4, gas = 4 },
-    { key = "liquid_medium_oil", label = "原油", planet = 4, gas = 6 },
-    { key = "liquid_light_oil", label = "轻油", planet = 4, gas = 7 },
-    { key = "carbondioxide", label = "二氧化碳", planet = 4, gas = 8 },
-    { key = "carbonmonoxide", label = "一氧化碳", planet = 5, gas = 1 },
-    { key = "saltwater", label = "盐水", planet = 5, gas = 3 },
-    { key = "liquidoxygen", label = "液氧", planet = 5, gas = 5 },
-    { key = "neon", label = "氖", planet = 5, gas = 6 },
-    { key = "liquid_hydricsulfur", label = "硫化氢", planet = 5, gas = 10 },
-    { key = "ethane", label = "乙烷", planet = 5, gas = 11 },
-    { key = "ammonia", label = "氨", planet = 6, gas = 3 },
-    { key = "nitrogen", label = "氮", planet = 7, gas = 3 },
-    { key = "oxygen", label = "氧", planet = 7, gas = 4 },
-    { key = "hydrogen", label = "氢", planet = 8, gas = 1 },
-}
-
-local function arr(t) return type(t) == "table" and t or {} end
-local function tbl(t) return type(t) == "table" and t or nil end
-local function s(v) return v ~= nil and tostring(v) or "" end
-
-local function findTarget(list, key)
-    if not key then return nil end
-    for _, t in ipairs(list) do
-        if type(t) == "table" and t.key == key then return t end
+local function buttons(ctx, x, y, w, h, items)
+    local step = math.floor((w + 1) / #items)
+    for i, b in ipairs(items) do
+        local dx = (i - 1) * step
+        ctx.button(rect(x + dx, y, i == #items and w - dx or step - 1, h), b[1], b[2], b[3], b[4])
     end
-    return nil
 end
 
-local function getSelected(snap, state)
-    local list = arr(tbl(snap) and snap.targets)
-    local t = findTarget(list, state.selectedTarget) or list[1]
-    return t
-end
-
-function M.filteredFluids(search)
-    local q = tostring(search or ""):lower()
-    q = q:gsub("^%s+", ""):gsub("%s+$", "")
-    local out = {}
-    for _, f in ipairs(M.FLUIDS) do
-        if q == "" then
-            out[#out + 1] = f
-        else
-            local fk = tostring(f.key):lower()
-            local fl = tostring(f.label):lower()
-            if string.find(fk, q, 1, true) or string.find(fl, q, 1, true) then
-                out[#out + 1] = f
-            end
-        end
+function M.filtered(snap, st)
+    local list, counts = {}, {all = 0, fluid = 0, item = 0, enabled = 0, review = 0}
+    for _, t in ipairs(snap.targets or {}) do
+        counts.all = counts.all + 1
+        counts[t.kind] = counts[t.kind] + 1
+        if t.enabled then counts.enabled = counts.enabled + 1 end
+        if t.review then counts.review = counts.review + 1 end
+        local filter = st.targetFilter or "all"
+        if filter == "all" or filter == t.kind or (filter == "enabled" and t.enabled) or (filter == "review" and t.review) then list[#list + 1] = t end
     end
-    return out
+    return list, counts
 end
 
-local function drawEditor(dc, ctx, rect, t)
-    Widgets.panel(dc, rect, "目标编辑")
-    local x, y, w = rect.x + 2, rect.y + 1, rect.w - 4
+local percent = Theme.progressPercent
+
+local function threshold(ctx, box, t)
+    local label = string.format("重启 %d%% %s", t.restartPercent or 90, t.customRestart and "独立" or "全局")
+    ctx.button(box, label, "target.threshold", t, {fg = t.customRestart and C.PURPLE or C.CYAN})
+end
+
+local function detail(dc, ctx, r, t)
+    local compact = ctx.L.compact
+    local x, y, w = r.x + 3, r.y, r.w - 6
     if not t then
-        dc:text(x, y + 1, "暂无选中目标。请新增流体或物品目标。", Theme.C.YELLOW, Theme.C.BG, w)
+        W.frame(dc, r, "目标详情")
+        W.text(dc, x, y + 3, w, "请选择目标", C.DIM, C.PANEL, "center")
+        ctx.button(rect(x, y + 6, w, 3), "+ 采矿目标", "picker.itemOpen", nil, {fg = C.PURPLE})
         return
     end
-    local tag, stext, sfg = Theme.targetCode(t)
-    dc:text(x, y, Theme.fit("名称: " .. s(t.label), w - 20), Theme.C.BRIGHT, Theme.C.BG, math.max(1, w - 20))
-    dc:text(x, y + 1, tag .. stext, sfg, Theme.C.BG, 12)
-    dc:text(x + 12, y + 1, "来源: " .. s(t.source or "GUI"), Theme.C.CYAN, Theme.C.BG, 14)
-    dc:text(x + 26, y + 1, "key: " .. s(t.key), Theme.C.DIM, Theme.C.BG, math.max(1, w - 26))
-
-    local goal = tonumber(t.goal) or 0
-    local cur = tonumber(t.cur) or 0
-    local ratio = tonumber(t.ratio) or (goal > 0 and cur / goal or 0)
-    Widgets.progress(dc, x, y + 3, math.max(8, math.min(48, w - 22)), ratio)
-    dc:text(x + math.min(50, w - 20), y + 3, Theme.fit("cur=" .. Theme.shortNum(cur), 20), Theme.C.TEXT, Theme.C.BG, 20)
-
-    local info = t.kind == "item"
-        and string.format("kind=item  无人机等级=%s 程序=%s para=%s", s(t.droneLevel), s(t.program), s(t.para))
-        or string.format("kind=fluid 星球=%s 气体=%s para=%s", s(t.planet), s(t.gas), s(t.para))
-    dc:text(x, y + 4, Theme.fit(info, w), Theme.C.DIM, Theme.C.BG, w)
-
-    local by = y + 6
-    local bottom = rect.y + rect.h - 2
-    local function rowBtn(rel, dx, bw, label, action, data, opts)
-        local ry = by + rel * 3
-        if ry + 1 <= bottom then
-            ctx.button({ x = x + dx, y = ry, w = bw, h = 2 }, label, action, data, opts)
-        end
+    local item = t.kind == "item"
+    local accent = item and C.PURPLE or C.CYAN
+    local ratio = t.goal > 0 and (t.cur or 0) / t.goal or 0
+    local _, status, fg = Theme.targetCode(t)
+    local side = (ctx.snap.sides or {})[t.kind] or {}
+    local retrying = not t.holding and (t.retries or 0) > 0
+    if not (t.holding or t.suspendedUntil or t.stockError or t.limitError or t.capped or side.switching) and side.machineActive and side.active and side.active.key == t.key then
+        local partial = (side.activeCount or 0) < (side.total or 0)
+        status, fg = partial and "部分运行" or "生产中", partial and C.YELLOW or C.GREEN
+    elseif retrying then status, fg = "重试中", C.YELLOW end
+    local params = item and ("无人机 T" .. (t.droneLevel or "-") .. "   距离 " .. (t.distance or "-")) or ("星球 " .. (t.planet or "-") .. "   气体 " .. (t.gas or "-"))
+    local ore = item and Mining.items[Mining.index(t.oreKey or t.key)]
+    local mode = Mining.modes[t.strategy] or "手动"
+    local toggle = {t.review and "核对绑定" or t.enabled and "停用目标" or "启用目标", "target.toggleEnabled", t, {fg = t.enabled and C.YELLOW or C.GREEN}}
+    local secondary = t.preset and {"恢复默认参数", "target.resetBatch", t} or {"删除目标", "target.removeOpen", t, {fg = C.RED}}
+    if t.suspendedUntil then secondary = {"解除挂起", "target.resume", t, {fg = C.CYAN}} end
+    local presets = {}
+    for _, n in ipairs({100000, 1000000, 5000000, 10000000}) do
+        presets[#presets + 1] = {n == 100000 and "100K" or math.floor(n / 1000000) .. "M", "target.preset", {key = t.key, goal = n}}
     end
-    rowBtn(0, 0, 22, "数字键盘改目标量", "target.editGoal", { key = t.key, goal = goal }, { fg = Theme.C.CYAN })
-    rowBtn(0, 24, 16, "改批量", "target.editBatch", { key = t.key, batch = tonumber(t.batch) or 0 })
-    rowBtn(0, 42, 10, "10K", "target.preset", { key = t.key, goal = 10000 })
-    rowBtn(0, 53, 10, "100K", "target.preset", { key = t.key, goal = 100000 })
-    rowBtn(0, 64, 10, "1M", "target.preset", { key = t.key, goal = 1000000 })
-
-    rowBtn(1, 0, 24, "切换来源(ME/GUI)", "target.toggleSource", { key = t.key, source = t.source })
-    rowBtn(1, 26, 22, t.enabled and "停用目标" or "启用目标", "target.toggleEnabled", { key = t.key, enabled = t.enabled })
-
-    rowBtn(2, 0, 11, "+10K", "target.preset", { key = t.key, goal = goal + 10000 })
-    rowBtn(2, 12, 11, "-10K", "target.preset", { key = t.key, goal = math.max(0, goal - 10000) })
-    rowBtn(2, 25, 11, "+100K", "target.preset", { key = t.key, goal = goal + 100000 })
-    rowBtn(2, 37, 11, "-100K", "target.preset", { key = t.key, goal = math.max(0, goal - 100000) })
-
-    rowBtn(3, 0, 26, t.source == "ME" and "停用此ME目标 (危险)" or "删除此目标 (危险)",
-        "target.removeOpen", { key = t.key, label = t.label, source = t.source }, { danger = true })
-
-    local tipY = by + 12
-    if tipY < bottom then
-        local tips = {
-            "提示: 来源切到 GUI 时后端会以当前 ME 值为初值。",
-            "快捷键: g 编辑目标量, n 新增流体, d 删除/停用。",
-            "批量/参数异常请查看告警页与设备页校准区。",
-        }
-        for i, line in ipairs(tips) do
-            if tipY + i - 1 <= bottom then
-                dc:text(x, tipY + i - 1, Theme.fit(line, w), Theme.C.DIM, Theme.C.BG, w)
-            end
-        end
+    local pause = t.suspendedUntil and ("挂起剩余 " .. Theme.fmtTime(t.remaining) .. "   " .. (t.lastFault or ""))
+    if compact then
+        W.frame(dc, r, "目标详情", accent)
+        ctx.button(rect(x, y + 1, 9, 1), "< 列表", "targets.back")
+        W.text(dc, x + 10, y + 1, w - 19, t.label, C.BRIGHT, C.PANEL)
+        W.text(dc, x + w - 8, y + 1, 8, status, fg, C.PANEL, "right")
+        W.text(dc, x, y + 2, w, pause or Theme.shortNum(t.cur) .. " / " .. Theme.shortNum(t.goal) .. "    " .. params, C.TEXT, C.PANEL)
+        W.progress(dc, x, y + 3, w - 9, ratio, {fg = accent, bg = C.PANEL})
+        W.text(dc, x + w - 8, y + 3, 8, t.stockError and "--" or percent(ratio), accent, C.PANEL, "right")
+        local h = r.h >= 20 and 3 or r.h >= 16 and 2 or 1
+        local edit = {{"目标量", "target.editGoal", t, {primary = true}}, {item and "手动参数" or "修改参数", "target.editBatch", t}}
+        if item then edit[#edit + 1] = {"选矿", "picker.itemOpen", t, {fg = C.CYAN}} end
+        buttons(ctx, x, y + 4, w, h, edit)
+        buttons(ctx, x, y + 5 + h, w, h, presets)
+        threshold(ctx, rect(x, y + 6 + 2 * h, w, h), t)
+        buttons(ctx, x, y + r.h - h - 1, w, h, {toggle, secondary})
+        return
     end
-end
-
-local function renderFull(dc, ctx, L)
-    local snap = ctx.snap
-    local y = L.content.y + 1
-    ctx.button({ x = 2, y = y, w = 17, h = 2 }, "+ 新增流体", "picker.fluidOpen", nil, { fg = Theme.C.CYAN })
-    ctx.button({ x = 21, y = y, w = 17, h = 2 }, "+ 新增物品", "picker.itemOpen", nil, { fg = Theme.C.PURPLE })
-    local targets = arr(snap.targets)
-    dc:text(40, y, Theme.fit(string.format("共 %d 个目标（ME/GUI 双通道）", #targets), L.W - 42), Theme.C.DIM, Theme.C.BG, L.W - 42)
-
-    local topY = y + 3
-    local footerY = L.footer.y
-    local lw = math.min(58, math.max(36, math.floor(L.W * 0.36)))
-    Widgets.panel(dc, { x = 1, y = topY, w = lw, h = footerY - topY }, "目标列表")
-    local listRect = { x = 2, y = topY + 1, w = lw - 2, h = (footerY - 2) - (topY + 1) + 1 }
-    Widgets.list(dc, ctx, listRect, targets, {
-        pageKey = "targets",
-        rowH = 2,
-        maxBottom = footerY - 2,
-        emptyText = "暂无目标，点上方新增",
-        drawRow = function(d, idx, t, x, ry, w)
-            if type(t) ~= "table" then return end
-            local sel = t.key == ctx.state.selectedTarget or (not ctx.state.selectedTarget and idx == 1)
-            local rowBg = sel and Theme.C.SEL or Theme.C.BG
-            d:fill(x, ry, w, 2, " ", Theme.C.TEXT, rowBg)
-            local tag, stext, sfg = Theme.targetCode(t)
-            d:text(x + 1, ry, (sel and ">" or " ") .. tag, sfg, rowBg, 5)
-            d:text(x + 6, ry, Theme.fit(s(t.label or t.key), w - 20), Theme.C.TEXT, rowBg, math.max(1, w - 20))
-            local src = (t.source == "ME" and "ME" or "GUI")
-            d:text(x + w - 11, ry, src, t.source == "ME" and Theme.C.CYAN or Theme.C.PURPLE, rowBg, 5)
-            d:text(x + 6, ry + 1, Theme.fit("goal=" .. Theme.shortNum(tonumber(t.goal) or 0) .. " " .. stext, w - 8),
-                Theme.C.DIM, rowBg, math.max(1, w - 8))
-            ctx.addHit({ x = x, y = ry, w = w, h = 2 }, "targets.select", t.key, { kind = "row", id = t.key })
-        end,
-    })
-
-    local t = getSelected(snap, ctx.state)
-    if t then ctx.state.selectedTarget = t.key end
-    drawEditor(dc, ctx, { x = lw + 2, y = topY, w = L.W - lw - 1, h = footerY - topY }, t)
-end
-
-local function renderCompact(dc, ctx, L)
-    local snap = ctx.snap
-    local y = L.content.y + 1
-    ctx.button({ x = 2, y = y, w = 11, h = 2 }, "+流体", "picker.fluidOpen", nil, { fg = Theme.C.CYAN })
-    ctx.button({ x = 14, y = y, w = 11, h = 2 }, "+物品", "picker.itemOpen", nil, {})
-    ctx.button({ x = math.max(1, L.W - 22), y = y, w = 9, h = 2 }, "< 上", "page.prev", { key = "targets" }, {})
-    ctx.button({ x = math.max(1, L.W - 12), y = y, w = 10, h = 2 }, "下 >", "page.next", { key = "targets" }, {})
-
-    local listTop = y + 3
-    local bottomY = L.footer.y - 1
-    if listTop > bottomY then return end
-    Widgets.list(dc, ctx, { x = 1, y = listTop, w = L.W, h = bottomY - listTop + 1 },
-        arr(snap.targets), {
-            pageKey = "targets",
-            rowH = 2,
-            noPager = true,
-            maxBottom = bottomY,
-            emptyText = "暂无目标",
-            drawRow = function(d, idx, t, x, ry, w)
-                if type(t) ~= "table" then return end
-                d:fill(x, ry, w, 2, " ", Theme.C.TEXT, Theme.C.BG)
-                local tag, stext, sfg = Theme.targetCode(t)
-                d:text(x + 1, ry, Theme.fit(tag .. " " .. s(t.label or t.key), math.max(1, w - 2)), sfg, Theme.C.BG, math.max(1, w - 2))
-                d:text(x + 2, ry + 1, Theme.fit("goal=" .. Theme.shortNum(tonumber(t.goal) or 0) .. " 点按改量", w - 3),
-                    Theme.C.DIM, Theme.C.BG, math.max(1, w - 3))
-                ctx.addHit({ x = x, y = ry, w = w, h = 2 }, "targets.compactRow", t.key, { kind = "row", id = t.key })
-            end,
-        })
+    local dense = r.h < 38
+    local h, top = dense and 2 or 3, dense and 8 or 11
+    local ops = dense and 8 or 10
+    W.frame(dc, rect(r.x, y, r.w, top), "目标详情", accent)
+    W.text(dc, x, y + 2, w - 11, t.label, C.BRIGHT, C.PANEL)
+    W.text(dc, x + w - 10, y + 2, 10, "● " .. status, fg, C.PANEL, "right")
+    W.text(dc, x, y + (dense and 3 or math.floor(top / 2)), w - 9, Theme.comma(t.cur) .. "   /   " .. Theme.comma(t.goal), C.TEXT, C.PANEL)
+    W.text(dc, x + w - 9, y + (dense and 3 or math.floor(top / 2)), 9, t.stockError and "--" or percent(ratio), accent, C.PANEL, "right")
+    if pause or retrying then
+        local msg = pause or ("重试 " .. t.retries .. "/" .. ctx.snap.tunables.RETRY_LIMIT .. "   " .. (t.lastFault or ""))
+        W.text(dc, x, y + top - 4, w, msg, C.YELLOW, C.PANEL)
+    elseif item and not dense then
+        local hint = t.review and (t.reviewReason or "请重新选矿或核对采矿距离") or t.stockError or t.limitError or t.planError or
+            (mode .. (ore and "  /  " .. ore[1] or "") .. (t.rate and string.format("  %.4g 个/秒", t.rate) or ""))
+        if not t.review and (t.rawLimit or 0) > 0 then
+            W.text(dc, x, y + 8, w, "原矿 " .. Theme.shortNum(t.rawCur) .. " / " .. Theme.shortNum(t.rawLimit) .. (t.capped and "    已暂停" or ""), t.capped and C.YELLOW or C.DIM, C.PANEL)
+        end
+        W.text(dc, x, y + 7, w, hint, (t.review or t.stockError or t.limitError or t.planError) and C.YELLOW or C.PURPLE, C.PANEL)
+    end
+    W.progress(dc, x, y + top - 2, w, ratio, {fg = accent, bg = C.PANEL})
+    local b = y + top + 1
+    local bottom = y + r.h - ops
+    W.frame(dc, rect(r.x, b, r.w, bottom - b - 1), "生产设置")
+    W.text(dc, x, b + (dense and 1 or 2), 12, "目标量", C.TEXT, C.PANEL)
+    ctx.button(rect(x + 14, b + 1, w - 14, h), Theme.comma(t.goal), "target.editGoal", t, {selected = true})
+    local presetY = b + h + (dense and 1 or 2)
+    buttons(ctx, x, presetY, w, h, presets)
+    local restartY = presetY + h + 1
+    local py = bottom - h - 2
+    threshold(ctx, rect(x, restartY, w, math.min(h, py - restartY - 1)), t)
+    W.text(dc, x, py + math.floor((h - 1) / 2), w - 17, params, C.TEXT, C.PANEL)
+    ctx.button(rect(x + w - 16, py, 16, h), item and "手动参数" or "修改参数", "target.editBatch", t)
+    W.frame(dc, rect(r.x, bottom, r.w, ops), "目标操作")
+    buttons(ctx, x, bottom + 2, w, h, {toggle, secondary})
+    buttons(ctx, x, bottom + h + 3, w, h, {item and {"选矿与监控", "picker.itemOpen", t, {fg = C.CYAN}} or {"流体目录", "targets.filter", "fluid", {fg = C.CYAN}}, {"+ 采矿目标", "picker.itemOpen", nil, {fg = C.PURPLE}}})
 end
 
 function M.render(dc, ctx)
-    if ctx.L.compact then renderCompact(dc, ctx, ctx.L) else renderFull(dc, ctx, ctx.L) end
-end
-
--- ===== 模态：流体选择器（带搜索、筛选标签、分页、目标量/批量设定） =====
-function M.renderFluidPicker(dc, ctx, m)
-    local R = Widgets.modalBox(dc, ctx, 98, 38, "新增流体目标 - 搜索选择", {})
-    local x, w = R.x + 2, R.w - 4
-
-    -- 搜索框（2行高）
-    dc:fill(x, R.y + 1, w - 16, 2, " ", Theme.C.TEXT, Theme.C.PANEL)
-    dc:text(x + 1, R.y + 1, "搜索", Theme.C.CYAN, Theme.C.PANEL, 5)
-    local st = tostring(m.search or "") .. "_"
-    dc:text(x + 7, R.y + 1, Theme.fit(st, w - 25), Theme.C.BRIGHT, Theme.C.PANEL, math.max(1, w - 25))
-    ctx.button({ x = R.x + R.w - 16, y = R.y + 1, w = 14, h = 2 }, "清空搜索", "fluid.clearSearch", nil, {})
-
-    local listY = R.y + 3
-    if R.h >= 24 then
-        local chips = { { "", "全部" }, { "氦", "氦" }, { "油", "油" }, { "酸", "酸" }, { "molten", "熔融" } }
-        local cx = x
-        for _, c in ipairs(chips) do
-            if cx + 9 < R.x + R.w - 2 then
-                ctx.button({ x = cx, y = R.y + 3, w = 9, h = 2 }, c[2], "fluid.searchSet", c[1],
-                    { selected = (tostring(m.search or "") == c[1]) })
-                cx = cx + 10
+    local st, L, r = ctx.state, ctx.L, ctx.L.content
+    local list, counts = M.filtered(ctx.snap, st)
+    local compact = L.compact
+    local x, y = compact and 1 or 3, r.y
+    local w = compact and r.w or math.floor((r.w - 4) * 0.57) + 1
+    local bh = compact and 1 or 3
+    local rowH = L.tiny and 1 or 2
+    local start = y + (compact and 3 or 8)
+    local nav = y + r.h - bh - (compact and 0 or 2)
+    local per = math.min(12, math.max(1, math.floor((nav - start) / rowH)))
+    local idx
+    for i, t in ipairs(list) do if st.selectedTarget == t.key then idx = i end end
+    if idx and st.lastTargetKey ~= st.selectedTarget then st.pages.targets = math.ceil(idx / per) end
+    local page, count, first, last = W.paginate(#list, st.pages.targets, per)
+    st.pages.targets = page
+    if not idx or idx < first or idx > last then idx = first end
+    local t = list[idx]
+    st.selectedTarget = t and t.key
+    st.lastTargetKey = st.selectedTarget
+    if compact and st.targetDetail and t then return detail(dc, ctx, r, t) end
+    st.targetDetail = false
+    if compact then
+        dc:fill(x, y, w, r.h, " ", C.TEXT, C.PANEL)
+        ctx.button(rect(x + w - 12, y + 1, 12, 1), "+ 采矿目标", "picker.itemOpen", nil, {fg = C.PURPLE})
+    else
+        W.frame(dc, rect(x, y, w, r.h), "生产目标")
+        W.text(dc, x + w - 16, y, 13, " " .. counts.all .. " 项 ", C.DIM, C.PANEL, "right")
+    end
+    local filters = {}
+    for _, def in ipairs({{"all", "全部"}, {"fluid", "流体"}, {"item", "物品"}, {"enabled", "已启用"}}) do
+        filters[#filters + 1] = {def[2] .. " " .. counts[def[1]], "targets.filter", def[1], {selected = (st.targetFilter or "all") == def[1]}}
+    end
+    if counts.review > 0 or st.targetFilter == "review" then
+        filters[#filters + 1] = {"待核对 " .. counts.review, "targets.filter", "review", {fg = C.YELLOW, selected = st.targetFilter == "review"}}
+    end
+    buttons(ctx, x + 1, y + (compact and 0 or 2), w - 2, bh, filters)
+    local wide = w >= 68
+    local goalX = x + w - (wide and 43 or 22)
+    local function cells(yy, row, bg)
+        local fg = row and (row.enabled and C.BRIGHT or C.DIM) or C.DIM
+        W.text(dc, x + 3, yy, goalX - x - 14, row and row.label or "名称", fg, bg)
+        W.text(dc, goalX - 10, yy, 9, row and Theme.shortNum(row.cur) or "库存", fg, bg, "right")
+        W.text(dc, goalX + 1, yy, 10, row and Theme.shortNum(row.goal) or "目标量", C.DIM, bg, "right")
+        local ratio = row and row.goal > 0 and (row.cur or 0) / row.goal or 0
+        local accent = row and row.enabled and (ratio >= 1 and C.GREEN or row.kind == "item" and C.PURPLE or C.CYAN) or C.DIM
+        if wide and row then W.progress(dc, goalX + 14, yy, 17, ratio, {fg = accent, fullFg = accent, bg = bg}) end
+        local value = "进度"
+        if row then
+            value = percent(ratio)
+            if row.holding or row.suspendedUntil or row.review or not row.enabled or row.stockError or row.limitError or row.capped or row.planError then
+                local _, status, color = Theme.targetCode(row)
+                value, accent = status, color
             end
         end
-        listY = R.y + 5
+        W.text(dc, x + w - 10, yy, 8, value, accent, bg, "right")
     end
-
-    local editY = R.y + R.h - 6
-    local actY = R.y + R.h - 3
-    local infoY = editY - 2
-    local listBottom = (R.h >= 22 and infoY - 1 or editY - 1)
-
-    local list = M.filteredFluids(m.search)
-    Widgets.list(dc, ctx, { x = x, y = listY, w = w, h = math.max(1, listBottom - listY + 1) }, list, {
-        pageKey = "fluidPicker",
-        rowH = 2,
-        maxBottom = listBottom,
-        emptyText = "无匹配流体，试试清空搜索",
-        drawRow = function(d, idx, f, rx, ry, rw)
-            if type(f) ~= "table" then return end
-            local sel = (m.selectedKey == f.key)
-            local bg = sel and Theme.C.SEL or Theme.C.BG
-            d:fill(rx, ry, rw, 2, " ", Theme.C.TEXT, bg)
-            d:text(rx + 1, ry, (sel and ">" or " ") .. Theme.fit(f.label, 10), Theme.C.BRIGHT, bg, 11)
-            d:text(rx + 13, ry, Theme.fit(f.key, 26), Theme.C.CYAN, bg, math.min(26, math.max(4, rw - 32)))
-            local pg = string.format("星球%s/气%s", s(f.planet), s(f.gas))
-            if rw >= 50 then d:text(rx + 40, ry, pg, Theme.C.DIM, bg, rw - 41) end
-            d:text(rx + 1, ry + 1, sel and "已选中（可点下方确认添加）" or "点按选择此流体",
-                sel and Theme.C.GREEN or Theme.C.DIM, bg, math.max(1, rw - 3))
-            ctx.addHit({ x = rx, y = ry, w = rw, h = 2 }, "fluid.select", { key = f.key, label = f.label }, { kind = "row" })
-        end,
-    })
-
-    local selDef = nil
-    for _, f in ipairs(M.FLUIDS) do
-        if f.key == m.selectedKey then selDef = f break end
+    cells(start - (compact and 1 or 2), nil, C.PANEL)
+    if not compact then dc:fill(x + 1, start - 1, w - 2, 1, "─", C.LINE, C.PANEL) end
+    if not t then W.text(dc, x, start + 1, w, "暂无匹配目标", C.DIM, C.PANEL, "center") end
+    for i = first, last do
+        local yy = start + (i - first) * rowH
+        local bg = i == idx and C.SEL or i % 2 == 0 and C.PANEL or C.ROW
+        dc:fill(x + 1, yy, w - 2, rowH, " ", C.TEXT, bg)
+        if i == idx then dc:text(x + 1, yy, ">", C.CYAN, bg) end
+        cells(yy, list[i], bg)
+        ctx.addHit(rect(x + 1, yy, w - 2, rowH), compact and "targets.compactRow" or "targets.select", list[i].key, {kind = "row", id = list[i].key})
     end
-    if selDef and R.h >= 22 then
-        dc:text(x, infoY, Theme.fit(string.format("已选: %s (%s) 星球%s 气体%s",
-            s(selDef.label), s(selDef.key), s(selDef.planet), s(selDef.gas)), w - 2),
-            Theme.C.GREEN, Theme.C.BG, math.max(1, w - 2))
-    end
-
-    ctx.button({ x = x, y = editY, w = math.min(32, math.floor(w * 0.45)), h = 2 },
-        "目标量: " .. tostring(m.goal or "10000"), "fluid.editGoal", nil, { fg = Theme.C.CYAN })
-    local gx = x + math.min(32, math.floor(w * 0.45)) + 2
-    ctx.button({ x = gx, y = editY, w = math.max(8, R.x + R.w - 2 - gx), h = 2 },
-        "批量: " .. tostring(m.batch or "64"), "fluid.editBatch", nil)
-
-    local half = math.max(6, math.floor((w - 4) / 2))
-    ctx.button({ x = x, y = actY, w = half, h = 2 }, "取消 (Esc)", "modal.close", nil, {})
-    ctx.button({ x = x + half + 2, y = actY, w = w - half - 2, h = 2 }, "确认添加 (Enter)", "fluid.add", nil,
-        { fg = Theme.C.GREEN, disabled = not m.selectedKey })
+    W.pager(dc, ctx, rect(x + 3, nav, w - 6, bh), "targets", page, count)
+    if not compact then detail(dc, ctx, rect(x + w + 2, y, r.w - w - 6, r.h), t) end
 end
 
--- ===== 模态：新增物品目标（ID/显示名键盘输入 + 目标量/批量数字键盘 + 预设） =====
-local ITEM_PRESETS = {
-    { name = "minecraft:iron_ingot", label = "铁锭" },
-    { name = "minecraft:gold_ingot", label = "金锭" },
-}
+function M.renderParams(dc, ctx, m)
+    local r = W.modalBox(dc, ctx, 56, 16, m.item and "手动采矿  /  保存后关闭自动选矿" or "修改生产参数")
+    local x, y, w = r.x + 2, r.y + 2, r.w - 4
+    local h = r.h < 16 and 2 or 3
+    for i, name in ipairs(m.item and {"无人机等级", "采矿距离"} or {"星球", "气体"}) do
+        W.text(dc, x, y + math.floor((h - 1) / 2), 13, name, C.BRIGHT, C.BG)
+        buttons(ctx, x + 14, y, w - 14, h, {{"-", "params.step", {i, -1}}, {tostring(m.values[i]), "params.edit", i, {fg = C.CYAN}}, {"+", "params.step", {i, 1}}})
+        y = y + h + 1
+    end
+    W.text(dc, x, y, w, "参数码  " .. (m.values[1] * 1000 + m.values[2]), C.DIM, C.BG)
+    buttons(ctx, x, r.y + r.h - h - 1, w, h, {{"取消", "modal.close"}, {"保存", "params.save", nil, {primary = true}}})
+end
 
 function M.renderItemAdd(dc, ctx, m)
-    local R = Widgets.modalBox(dc, ctx, 92, 34, "新增物品目标 (键盘输入 ID / 触屏选预设)", {})
-    local x, w = R.x + 2, R.w - 4
-
-    dc:text(x, R.y + 1, "物品 ID (itemName):", Theme.C.CYAN, Theme.C.BG, w)
-    dc:fill(x, R.y + 2, w, 1, " ", Theme.C.TEXT, m.focus == "itemName" and Theme.C.SEL or Theme.C.PANEL)
-    dc:text(x + 1, R.y + 2, Theme.fit(s(m.itemName) .. (m.focus == "itemName" and "_" or ""), w - 2),
-        Theme.C.TEXT, m.focus == "itemName" and Theme.C.SEL or Theme.C.PANEL, w - 2)
-    ctx.button({ x = x, y = R.y + 3, w = math.min(20, math.floor(w / 3)), h = 2 }, "输入物品ID", "item.focus", "itemName",
-        { selected = m.focus == "itemName" })
-
-    dc:text(x, R.y + 5, "显示名称 (可留空默认取 ID):", Theme.C.CYAN, Theme.C.BG, w)
-    dc:fill(x, R.y + 6, w, 1, " ", Theme.C.TEXT, m.focus == "label" and Theme.C.SEL or Theme.C.PANEL)
-    dc:text(x + 1, R.y + 6, Theme.fit(s(m.label) .. (m.focus == "label" and "_" or ""), w - 2),
-        Theme.C.TEXT, m.focus == "label" and Theme.C.SEL or Theme.C.PANEL, w - 2)
-    ctx.button({ x = x, y = R.y + 7, w = math.min(20, math.floor(w / 3)), h = 2 }, "输入显示名", "item.focus", "label",
-        { selected = m.focus == "label" })
-
-    local bottom = R.y + R.h - 3
-    local editY = R.y + R.h - 10
-    local presetsY = editY - 3
-    if presetsY + 1 > bottom then presetsY = editY - 3 end
-
-    -- 常用物品预设（便于无键盘触屏演示；排除占位项）
-    local px = x + 22
-    for i = 1, 2 do
-        local p = ITEM_PRESETS[i]
-        local pw = math.min(24, math.floor((R.x + R.w - 3 - px - 2) / (3 - i)))
-        if px + pw <= R.x + R.w - 2 then
-            ctx.button({ x = px, y = R.y + 3, w = pw, h = 2 }, "预设:" .. p.label, "item.preset", p, {})
-        end
-        px = px + pw + 2
+    local r = W.modalBox(dc, ctx, 84, 27, "手动输入监控物品")
+    local x, y, w = r.x + 2, r.y + 1, r.w - 4
+    local h = r.h >= 24 and 3 or r.h >= 19 and 2 or 1
+    local function field(key, label, placeholder)
+        local focused = m.focus == key
+        local value = m[key] or ""
+        local bg = focused and C.SEL or C.PANEL
+        W.text(dc, x, y, w, label, focused and C.BRIGHT or C.DIM)
+        y = y + 1
+        dc:fill(x, y, w, h, " ", C.TEXT, bg)
+        if focused and Theme.wlen(value) > w - 3 then value = Theme.usub(value, -(w - 4)) end
+        W.text(dc, x + 1, y + math.floor((h - 1) / 2), w - 2, (value == "" and placeholder or value) .. (focused and "_" or ""), value == "" and C.DIM or C.TEXT, bg)
+        ctx.addHit(rect(x, y, w, h), "item.focus", key)
+        y = y + h + 1
     end
-
-    if editY >= R.y + 9 then
-        ctx.button({ x = x, y = editY, w = math.min(32, math.floor(w * 0.45)), h = 2 },
-            "目标量: " .. tostring(m.goal or "10000"), "item.editGoal", nil, { fg = Theme.C.CYAN })
-        local gx = x + math.min(32, math.floor(w * 0.45)) + 2
-        ctx.button({ x = gx, y = editY, w = math.max(8, R.x + R.w - 2 - gx), h = 2 },
-            "批量: " .. tostring(m.batch or "1"), "item.editBatch", nil)
-        local hintY = editY - 2
-        if hintY > presetsY then
-            dc:text(x, hintY, Theme.fit("聚焦字段后直接用键盘打字；Enter 提交，Esc 取消", w), Theme.C.DIM, Theme.C.BG, w)
-        end
-    end
-
-    local half = math.max(6, math.floor((w - 4) / 2))
-    ctx.button({ x = x, y = bottom, w = half, h = 2 }, "取消 (Esc)", "modal.close", nil, {})
-    ctx.button({ x = x + half + 2, y = bottom, w = w - half - 2, h = 2 }, "确认添加 (Enter)", "item.add", nil, { fg = Theme.C.GREEN })
+    field("itemName", "库存 ID  /  可追加 :Damage", "例如 gregtech:gt.blockores2:2032")
+    field("label", "显示名称", "留空使用物品 ID")
+    buttons(ctx, x, y, w, h, {{"读取样品", "item.sample", nil, {fg = C.CYAN}}, {"屏幕键盘", "item.keyboard"}})
+    y = r.y + r.h - h - 1
+    buttons(ctx, x, y, w, h, {{"取消", "modal.close"}, {"匹配矿石 >", "item.add", nil, {primary = true, disabled = not m.itemName:find("%S")}}})
+    ctx.button(rect(x, y - h - 1, w, h), "目标量 " .. m.goal, "item.editGoal")
 end
 
 return M

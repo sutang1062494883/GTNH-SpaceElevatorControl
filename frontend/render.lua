@@ -1,10 +1,4 @@
-local unpack = table.unpack or unpack
--- render.lua
--- APU 双缓冲引擎：allocateBuffer 离屏页绘制 -> cur/prev 网格对比 -> 脏矩形 bitblt(0, ...) 上屏。
--- 色深 >=4 定义 16 色调色板（调色板编号 0..15）；1 位屏降级黑白纯字符（绝不传 palette=true）。
--- 无屏（no screen）进入无头模式，仅维护影子网格；getScreen() 恢复后重新 bind + 全量刷新。
--- 本模块不直接调 component，只使用注入的 gpu 表。
-
+local Vram = require("vram")
 local Theme = require("theme")
 
 local Render = {}
@@ -12,11 +6,10 @@ Render.__index = Render
 
 local function gcall(gpu, name, ...)
     local fn = gpu and gpu[name]
-    if type(fn) ~= "function" then return false, nil, "missing gpu." .. name end
-    local res = { pcall(fn, ...) }
-    if not res[1] then return false, nil, res[2] end
-    table.remove(res, 1)
-    return true, unpack(res)
+    if not fn then return false, nil, "missing gpu." .. name end
+    local ok, a, b = pcall(fn, ...)
+    if not ok then return false, nil, a end
+    return true, a, b
 end
 
 local function nextCp(s, i)
@@ -64,8 +57,7 @@ function Render.new(gpu)
         headless = true,
         screenAddr = nil,
         forceFull = true,
-        prevCh = {},
-        prevStyle = {},
+        cache = Vram.new(gpu),
         curCh = {},
         curStyle = {},
         clip = nil,
@@ -81,7 +73,7 @@ function Render:applyPaletteOnActive()
     end
 end
 
--- 探测屏幕/色深/分辨率，分配或调整离屏缓冲；幂等，可每帧调用做热插拔检测。
+-- 重新连屏或分辨率变化时，旧页的内容和调色板都不能复用。
 function Render:probe()
     local gpu = self.gpu
     if not gpu then
@@ -99,7 +91,7 @@ function Render:probe()
         return true
     end
 
-    local needSetup = (self.buf == nil) or (not self.hasScreen) or (self.screenAddr ~= addr)
+    local needSetup = (not self.hasScreen) or (self.screenAddr ~= addr)
     if not needSetup then
         -- 有屏且已绑定：确认分辨率与色深未变
         gcall(gpu, "setActiveBuffer", 0)
@@ -123,9 +115,9 @@ end
 
 function Render:setup(addr)
     local gpu = self.gpu
+    self.cache:release()
+    self.buf = nil
     -- 先在屏幕目标（索引 0）上设置分辨率/色深与调色板
-    gcall(gpu, "setActiveBuffer", 0)
-    gcall(gpu, "bind", addr)
     gcall(gpu, "setActiveBuffer", 0)
 
     local _, maxW, maxH = gcall(gpu, "maxResolution")
@@ -155,47 +147,10 @@ function Render:setup(addr)
         self:applyPaletteOnActive()
     end
 
-    -- 分配离屏页（与屏幕同尺寸），旧页尺寸不符则释放重建
-    if self.buf then
-        local _, bw, bh = gcall(gpu, "getBufferSize", self.buf)
-        if bw ~= cw or bh ~= ch then
-            gcall(gpu, "freeBuffer", self.buf)
-            self.buf = nil
-        end
-    end
-    if not self.buf then
-        local okA, idx = gcall(gpu, "allocateBuffer", cw, ch)
-        if okA and type(idx) == "number" then self.buf = idx end
-    end
-    if not self.buf then
-        -- 显存不足等极端情况：保持无头安全状态，不抛错
-        self.hasScreen = false
-        self.headless = true
-        self.w, self.h = cw, ch
-        return false
-    end
-
-    gcall(gpu, "setActiveBuffer", self.buf)
-    gcall(gpu, "setDepth", self.palette and 4 or 1)
-    local _, bd = gcall(gpu, "getDepth")
-    if tonumber(bd) and tonumber(bd) < 4 then
-        -- 缓冲本身为 1 位格式时也按无调色板处理
-        self.palette = false
-    end
-    if self.palette then
-        self:applyPaletteOnActive()
-    end
-    local _, bw, bh = gcall(gpu, "getBufferSize", self.buf)
-    self.w = math.max(1, math.floor(tonumber(bw) or cw))
-    self.h = math.max(1, math.floor(tonumber(bh) or ch))
-
-    self.hasScreen = true
-    self.headless = false
-    self.screenAddr = addr
+    self.w, self.h = cw, ch
+    self.hasScreen, self.headless, self.screenAddr = true, false, addr
     self.forceFull = true
-    self.prevCh = {}
-    self.prevStyle = {}
-    gcall(gpu, "setActiveBuffer", self.buf)
+    self.cache:allocate(self, self.now or 0)
     return true
 end
 
@@ -210,7 +165,7 @@ function Render:init()
     return true
 end
 
--- 每帧开始：重置 cur 影子网格并切到离屏活动页
+-- 只在 present 时将最终合成的变化区域写到显卡。
 function Render:beginFrame()
     local w = self.w > 0 and self.w or 160
     local h = self.h > 0 and self.h or 50
@@ -230,8 +185,16 @@ function Render:beginFrame()
     end
     self.curCh[h + 1] = nil
     self.curStyle[h + 1] = nil
-    if self.buf and self.gpu then
-        gcall(self.gpu, "setActiveBuffer", self.buf)
+end
+
+function Render:dim()
+    if self.depth == 1 then
+        self:fill(1, 1, self.w, self.h, " ", Theme.C.TEXT, Theme.C.BG)
+        return
+    end
+    for y = 1, self.h do
+        local styles = self.curStyle[y]
+        for x = 1, self.w do styles[x] = Theme.C.DIM * 16 + Theme.C.BG end
     end
 end
 
@@ -241,18 +204,6 @@ end
 
 function Render:clearClip()
     self.clip = nil
-end
-
-local function applyGpuColors(self, fg, bg)
-    if not self.buf or not self.gpu then return end
-    if self.palette then
-        gcall(self.gpu, "setForeground", fg or Theme.C.TEXT, true)
-        gcall(self.gpu, "setBackground", bg or Theme.C.BG, true)
-    else
-        -- 1 位屏纯字符：前景白、背景黑，绝不使用 palette 参数 true
-        gcall(self.gpu, "setForeground", 0xFFFFFF, false)
-        gcall(self.gpu, "setBackground", 0x000000, false)
-    end
 end
 
 -- 维护影子网格中的宽字符一致性（被覆盖的半宽残片替换为空格）
@@ -280,7 +231,7 @@ local function shadowPut(self, y, x, ch, cw, style)
     end
 end
 
--- 写文本（自动裁剪到屏幕/clip/maxW 内，不切断宽字符；离屏一次 gpu.set）
+-- 写文本时按显示列裁切，保留完整宽字符。
 function Render:text(x, y, str, fg, bg, maxW)
     x = math.floor(tonumber(x) or 1)
     y = math.floor(tonumber(y) or 1)
@@ -311,22 +262,14 @@ function Render:text(x, y, str, fg, bg, maxW)
         cx = cx + cw
     end
     if cx > rightX then return end
-    local startX = cx
-    local pieces = {}
     while i <= n do
         local cp, ni = nextCp(str, i)
         local cw = cpWidth(cp)
         if cx + cw - 1 > rightX then break end
         local piece = string.sub(str, i, ni - 1)
-        pieces[#pieces + 1] = piece
         shadowPut(self, y, cx, piece, cw, style)
         cx = cx + cw
         i = ni
-    end
-    if #pieces == 0 or startX < 1 or startX > self.w then return end
-    applyGpuColors(self, fg, bg)
-    if self.buf and self.gpu then
-        gcall(self.gpu, "set", startX, y, table.concat(pieces))
     end
 end
 
@@ -351,16 +294,9 @@ function Render:fill(x, y, w, h, ch, fg, bg)
 
     local style = fg * 16 + bg
     for yy = y1, y2 do
-        local cr, sr = self.curCh[yy], self.curStyle[yy]
         for xx = x1, x2 do
             shadowPut(self, yy, xx, ch, 1, style)
         end
-        -- shadowPut 已更新行表引用内容
-        cr = cr
-    end
-    applyGpuColors(self, fg, bg)
-    if self.buf and self.gpu then
-        gcall(self.gpu, "fill", x1, y1, x2 - x1 + 1, y2 - y1 + 1, ch)
     end
 end
 
@@ -408,130 +344,9 @@ function Render:line(x0, y0, x1, y1, ch, fg, bg)
     end
 end
 
-local function copyPrevRegion(self, rx, ry, rw, rh)
-    for yy = ry, math.min(self.h, ry + rh - 1) do
-        local pcr = self.prevCh[yy]
-        if not pcr then
-            pcr = {}
-            self.prevCh[yy] = pcr
-        end
-        local psr = self.prevStyle[yy]
-        if not psr then
-            psr = {}
-            self.prevStyle[yy] = psr
-        end
-        local ccr = self.curCh[yy]
-        local csr = self.curStyle[yy]
-        for xx = rx, math.min(self.w, rx + rw - 1) do
-            pcr[xx] = ccr[xx]
-            psr[xx] = csr[xx]
-        end
-    end
-end
-
--- 行内脏区间检测（宽字符边界外扩保证 bitblt 矩形不切断汉字）
-local function rowIntervals(self, y)
-    local ccr, csr = self.curCh[y], self.curStyle[y]
-    local pcr, psr = self.prevCh[y], self.prevStyle[y]
-    local intervals = {}
-    local runStart = nil
-    for x = 1, self.w do
-        local dirty = (ccr[x] ~= (pcr and pcr[x])) or (csr[x] ~= (psr and psr[x]))
-        if dirty and not runStart then runStart = x end
-        if (not dirty or x == self.w) and runStart then
-            local lastX = (dirty and x == self.w) and x or (x - 1)
-            local x1, x2 = runStart, lastX
-            -- 向左扩展到宽字符起始列
-            while x1 > 1 and ((ccr and ccr[x1] == "") or (pcr and pcr[x1] == "")) do
-                x1 = x1 - 1
-            end
-            -- 向右扩展到宽字符延续列之后
-            while x2 < self.w and ((ccr and ccr[x2 + 1] == "") or (pcr and pcr[x2 + 1] == "")) do
-                x2 = x2 + 1
-            end
-            local prev = intervals[#intervals]
-            if prev and x1 <= prev[2] + 1 then
-                if x2 > prev[2] then prev[2] = x2 end
-            else
-                intervals[#intervals + 1] = { x1, x2 }
-            end
-            runStart = nil
-        end
-    end
-    return intervals
-end
-
-function Render:dirtyRects()
-    if self.forceFull then
-        return { { x = 1, y = 1, w = self.w, h = self.h } }, self.w * self.h
-    end
-    local active = {}
-    local rects = {}
-    local dirtyArea = 0
-    for y = 1, self.h do
-        local intervals = rowIntervals(self, y)
-        local nextActive = {}
-        local mergedThisRow = {}
-        for _, iv in ipairs(intervals) do
-            local key = iv[1] .. ":" .. iv[2]
-            local r = active[key]
-            if r and r.y + r.h == y then
-                r.h = r.h + 1
-            else
-                r = { x = iv[1], y = y, w = iv[2] - iv[1] + 1, h = 1 }
-                rects[#rects + 1] = r
-            end
-            nextActive[key] = r
-            dirtyArea = dirtyArea + (iv[2] - iv[1] + 1)
-        end
-        mergedThisRow = nextActive
-        active = mergedThisRow
-    end
-    if #rects == 0 then return {}, 0 end
-    if #rects > 48 or dirtyArea * 5 > self.w * self.h * 3 then
-        return { { x = 1, y = 1, w = self.w, h = self.h } }, self.w * self.h
-    end
-    return rects, dirtyArea
-end
-
--- 脏矩形 bitblt 上屏；失败的矩形不更新 prev，下一帧自动重试。
-function Render:present()
-    local rects = self:dirtyRects()
-    local stats = { dirtyRects = #rects, bitblts = 0, blitArea = 0, headless = self.headless or not self.hasScreen }
-    local allOk = true
-    if self.hasScreen and self.buf and self.gpu then
-        for _, r in ipairs(rects) do
-            local ok, ret, err = gcall(self.gpu, "bitblt", 0, r.x, r.y, r.w, r.h, self.buf, r.x, r.y)
-            if ok and ret ~= nil and ret ~= false then
-                copyPrevRegion(self, r.x, r.y, r.w, r.h)
-                stats.bitblts = stats.bitblts + 1
-                stats.blitArea = stats.blitArea + r.w * r.h
-            else
-                local e = tostring(err or ret or "")
-                allOk = false
-                if e:find("no screen") or e:find("disconnected") then
-                    self.hasScreen = false
-                    self.headless = true
-                    stats.headless = true
-                    self.forceFull = true
-                    -- 屏幕断开时 prev 推进到当前影子，重连会强制全量
-                    for yy = 1, self.h do copyPrevRegion(self, 1, yy, self.w, 1) end
-                    break
-                else
-                    -- 能量/预算不足或其它瞬时错误：保留未 blit 的 prev 差异，下帧重试
-                    break
-                end
-            end
-        end
-    else
-        stats.headless = true
-        for yy = 1, self.h do copyPrevRegion(self, 1, yy, self.w, 1) end
-    end
-    if allOk or self.headless or not self.hasScreen then
-        self.forceFull = false
-    end
-    self.stats = stats
-    return true, stats
+function Render:present(key, protect)
+    self.cache:present(self, key or "safe", protect, self.now or 0)
+    return not self.stats.error, self.stats
 end
 
 -- 安全画面：渲染异常兜底（内部自带保护，不抛异常）
@@ -561,11 +376,7 @@ function Render:safeScreen(errMsg)
 end
 
 function Render:shutdown()
-    local gpu = self.gpu
-    if gpu then
-        if self.buf then gcall(gpu, "freeBuffer", self.buf) end
-        gcall(gpu, "setActiveBuffer", 0)
-    end
+    self.cache:release()
     self.buf = nil
     self.hasScreen = false
     self.headless = true

@@ -25,41 +25,26 @@ local function new(env, ctx, alerts)
         return true
     end
 
-    -- 读取整个文件：优先 filesystem.read(handle, count)（GTNH OC 文档接口，单次最多 2048 字节），
-    -- 兼容旧式 handle:read 方法。文件不存在或读取失败返回 nil。
+    -- OpenOS filesystem.open 返回原始流，read 接受字节数。
     local function readText(path)
         if not fs then return nil end
         local okE, exists = pcall(fs.exists, path)
         if not okE or not exists then return nil end
         local okO, handle = pcall(fs.open, path, "r")
         if not okO or not handle then return nil end
-        local text = nil
-        if type(fs.read) == "function" then
-            local chunks = {}
-            local readOk = true
-            for _ = 1, 4096 do
-                local okR, chunk, rerr = pcall(fs.read, handle, 2048)
-                if not okR then
-                    readOk = false
-                    break
-                end
-                if chunk == nil then
-                    -- 返回 nil：到达 EOF；若同时带错误原因则是读取失败
-                    if rerr ~= nil then readOk = false end
-                    break
-                end
-                if #chunk == 0 then break end
-                chunks[#chunks + 1] = chunk
+        local read = fs.read or handle.read
+        local close = fs.close or handle.close
+        local chunks, text = {}, nil
+        for _ = 1, 4096 do
+            local okR, chunk, err = pcall(read, handle, 2048)
+            if not okR or err then break end
+            if not chunk or #chunk == 0 then
+                text = table.concat(chunks)
+                break
             end
-            if readOk then text = table.concat(chunks) end
-            pcall(fs.close, handle)
-        elseif type(handle) == "table" and type(handle.read) == "function" then
-            local okR, data = pcall(handle.read, handle, "*a")
-            if type(handle.close) == "function" then pcall(handle.close, handle) end
-            if okR and type(data) == "string" then text = data end
-        else
-            pcall(fs.close, handle)
+            chunks[#chunks + 1] = chunk
         end
+        pcall(close, handle)
         return text
     end
 
@@ -159,6 +144,24 @@ local function new(env, ctx, alerts)
 
     local function loadWithFallback(kind, path, label, validator)
         local data, status = tryRead(path, kind, validator)
+        local checked, hasBackup = pcall(function() return fs.exists(path .. ".bak") end)
+        if status == "missing" and checked and not hasBackup then
+            local legacy = kind == "config" and "/elevator_config.dat" or "/elevator_history.dat"
+            local prev = legacy:gsub("%.dat$", "_v22.dat")
+            local v23 = legacy:gsub("%.dat$", "_v23.dat")
+            local v231 = legacy:gsub("%.dat$", "_v231.dat")
+            local v232 = legacy:gsub("%.dat$", "_v232.dat")
+            local v24 = legacy:gsub("%.dat$", "_v24.dat")
+            local v25 = legacy:gsub("%.dat$", "_v25.dat")
+            local old = tryRead(v25, kind, validator) or tryRead(v25 .. ".bak", kind, validator)
+                or tryRead(v24, kind, validator) or tryRead(v24 .. ".bak", kind, validator)
+                or tryRead(v232, kind, validator) or tryRead(v232 .. ".bak", kind, validator)
+                or tryRead(v231, kind, validator) or tryRead(v231 .. ".bak", kind, validator)
+                or tryRead(v23, kind, validator) or tryRead(v23 .. ".bak", kind, validator)
+                or tryRead(prev, kind, validator) or tryRead(prev .. ".bak", kind, validator)
+                or tryRead(legacy, kind, validator) or tryRead(legacy .. ".bak", kind, validator)
+            if old then return old end
+        end
         if status == "ok" then return data end
         if status == "corrupt" then
             alerts.raise("PERSIST_CORRUPT", "error", label .. " 存档损坏，尝试回退备份", "persist_corrupt:" .. path)

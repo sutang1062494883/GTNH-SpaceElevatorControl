@@ -8,7 +8,6 @@ local cfg = require("config")
 local TYPE_SPECS = {
     {ctype = "gt_machine"},
     {ctype = "transposer", kind = "transposer"},
-    {ctype = "level_maintainer", kind = "maintainer"},
     {ctype = "me_interface", kind = "me"},
     {ctype = "fluid_interface", kind = "fluid_if"},
     {ctype = "screen", kind = "screen"},
@@ -16,7 +15,7 @@ local TYPE_SPECS = {
 
 local BASE_LABEL = {
     pump = "泵模块", miner = "矿机模块", transposer = "转运器",
-    maintainer = "等级维护器", me = "ME接口", fluid_if = "流体接口", screen = "屏幕",
+    me = "ME接口", fluid_if = "流体接口", screen = "屏幕",
 }
 
 local function new(env, ctx, alerts, log)
@@ -35,7 +34,7 @@ local function new(env, ctx, alerts, log)
     local function listFromComponent(ctype)
         local out = {}
         if not comp or type(comp.list) ~= "function" then return out end
-        local ok, iter = pcall(comp.list, ctype)
+        local ok, iter = pcall(comp.list, ctype, true)
         if not ok or iter == nil then return out end
         if type(iter) == "function" then
             local guard = 0
@@ -46,13 +45,16 @@ local function new(env, ctx, alerts, log)
                 out[#out + 1] = {address = tostring(addr), type = typ or ctype}
             end
         elseif type(iter) == "table" then
-            for _, v in ipairs(iter) do
-                if type(v) == "string" then
+            for k, v in pairs(iter) do
+                if type(k) == "string" and v == ctype then
+                    out[#out + 1] = {address = k, type = v}
+                elseif type(k) == "number" and type(v) == "string" then
                     out[#out + 1] = {address = v, type = ctype}
                 elseif type(v) == "table" and v.address then
                     out[#out + 1] = {address = v.address, type = v.type or ctype}
                 end
             end
+            table.sort(out, function(a, b) return a.address < b.address end)
         end
         return out
     end
@@ -88,7 +90,8 @@ local function new(env, ctx, alerts, log)
                             kind = reg[addr].kind
                         end
                         if kind then
-                            found[addr] = {ctype = "gt_machine", kind = kind}
+                            local tier = kind == "miner" and type(name) == "string" and tonumber(name:match("projectmoduleminert([123])")) or nil
+                            found[addr] = {ctype = "gt_machine", kind = kind, tier = tier}
                             foundOrder[#foundOrder + 1] = addr
                             proxies[addr] = proxy
                         end
@@ -150,6 +153,7 @@ local function new(env, ctx, alerts, log)
                 res.added[#res.added + 1] = newRec
                 writeLog("[设备] 发现: " .. newRec.label)
             end
+            reg[addr].tier = info.tier or reg[addr].tier
         end
 
         for _, addr in ipairs(order) do
@@ -235,7 +239,7 @@ local function new(env, ctx, alerts, log)
             return false, "no such component (disconnected)"
         end
         local fn = proxy[method]
-        if type(fn) ~= "function" then
+        if not fn then
             return false, "invalid method " .. tostring(method) .. " (bad_args)"
         end
         local args = cfg.pack(...)
@@ -307,14 +311,13 @@ local function new(env, ctx, alerts, log)
     end
 
     function self.summary()
-        local s = {pumps = 0, miners = 0, transposers = 0, maintainers = 0, screens = 0}
+        local s = {pumps = 0, miners = 0, transposers = 0, screens = 0}
         for _, addr in ipairs(order) do
             local rec = reg[addr]
             if rec then
                 if rec.kind == "pump" then s.pumps = s.pumps + 1
                 elseif rec.kind == "miner" then s.miners = s.miners + 1
                 elseif rec.kind == "transposer" then s.transposers = s.transposers + 1
-                elseif rec.kind == "maintainer" then s.maintainers = s.maintainers + 1
                 elseif rec.kind == "screen" then s.screens = s.screens + 1 end
             end
         end
@@ -328,13 +331,16 @@ local function new(env, ctx, alerts, log)
             if rec then
                 local item = {
                     id = rec.id,
+                    ctype = rec.type,
                     kind = rec.kind,
+                    tier = rec.tier,
                     label = rec.label,
                     address = rec.address,
                     state = rec.state,
                     lastError = nil,
                     params = nil,
                 }
+                if rec.feedback and not rec.gone then item.feedback = cfg.clone(rec.feedback) end
                 if rec.lastError then
                     item.lastError = {
                         code = rec.lastError.code, msg = rec.lastError.msg,

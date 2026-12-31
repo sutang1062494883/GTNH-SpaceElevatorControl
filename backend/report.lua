@@ -33,9 +33,11 @@ local function new(env, ctx, targets, stock, alerts, log)
     local function currentValues()
         local values = {}
         for _, t in ipairs(targets.list()) do
-            local v = t.cur
-            if v == nil then v = stock.get(t) end
-            values[t.key] = tonumber(v) or 0
+            if t.enabled and not t.stockError then
+                local v = t.cur
+                if v == nil then v = stock.get(t) end
+                values[t.key] = tonumber(v) or 0
+            end
         end
         return values
     end
@@ -91,6 +93,7 @@ local function new(env, ctx, targets, stock, alerts, log)
         local target = targets.get(key)
         local cur
         if target then
+            if target.stockError then return nil end
             cur = tonumber(target.cur)
             if cur == nil then cur = tonumber(samples[#samples] and samples[#samples].values and samples[#samples].values[key]) end
         else
@@ -106,7 +109,7 @@ local function new(env, ctx, targets, stock, alerts, log)
             out[#out + 1] = {
                 key = t.key,
                 label = t.label,
-                cur = tonumber(t.cur) or 0,
+                cur = not t.stockError and (tonumber(t.cur) or 0) or nil,
                 goal = targets.displayGoal(t),
                 delta1h = self.delta1h(t.key),
             }
@@ -161,7 +164,15 @@ local function new(env, ctx, targets, stock, alerts, log)
         return out
     end
 
-    function self.report()
+    function self.report(period, key)
+        if key and (period == "hour" or period == "day") then
+            local points = {}
+            for _, snap in ipairs(period == "hour" and hour or day) do
+                local v = snap.values and snap.values[key]
+                if v ~= nil then points[#points + 1] = {t = snap.t, v = tonumber(v) or 0} end
+            end
+            return {dim = period, [period] = {{key = key, points = points}}}
+        end
         return {dim = dim, hour = series(hour), day = series(day)}
     end
 

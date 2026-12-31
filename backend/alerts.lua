@@ -26,7 +26,7 @@ local function new(env, ctx)
         end
     end
 
-    function self.raise(code, sev, msg, dedupKey)
+    function self.raise(code, sev, msg, dedupKey, detail)
         if not SEV_RANK[sev] then sev = "info" end
         code = tostring(code or "UNKNOWN")
         msg = tostring(msg or "")
@@ -43,6 +43,7 @@ local function new(env, ctx)
             existing.time = now()
             existing.code = code
             existing.msg = msg
+            existing.detail = detail
             if SEV_RANK[sev] > SEV_RANK[existing.sev] then existing.sev = sev end
             existing.acked = false
             return existing
@@ -50,7 +51,7 @@ local function new(env, ctx)
         seq = seq + 1
         local a = {
             id = seq, sev = sev, code = code, msg = msg,
-            time = now(), count = 1, acked = false, dedupKey = dedupKey,
+            time = now(), count = 1, acked = false, dedupKey = dedupKey, detail = detail,
         }
         list[#list + 1] = a
         byId[a.id] = a
@@ -128,7 +129,7 @@ local function new(env, ctx)
             local a = sl[i]
             items[i] = {
                 id = a.id, sev = a.sev, code = a.code, msg = a.msg,
-                time = a.time, count = a.count, acked = a.acked,
+                time = a.time, count = a.count, acked = a.acked, detail = a.detail and cfg.clone(a.detail),
             }
         end
         return {banner = self.banner(), list = items}

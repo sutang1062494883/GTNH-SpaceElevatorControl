@@ -15,34 +15,24 @@ Theme.C = {
     GREEN = 5,     -- 正常/在线
     YELLOW = 6,    -- 警告/降级
     RED = 7,       -- 错误/离线
-    PURPLE = 8,    -- 流体/辅助强调
+    PURPLE = 8,    -- 物品/辅助强调
     BTN = 9,       -- 按钮底
     DANGER = 10,   -- 危险按钮/严重告警底
     OK_BG = 11,    -- 成功底
     WARN_BG = 12,  -- 警告底
     SEL = 13,      -- 选中底
-    BRIGHT = 14,   -- 亮青标题
-    WHITE = 15,    -- 纯白
+    BRIGHT = 14,   -- 高亮标题
+    WHITE = 14,
+    ROW = 11,
+    LINE = 15,
 }
 
 -- PALETTE[i] 对应调色板编号 i-1
 Theme.PALETTE = {
-    0x0D1117, -- 0  BG
-    0x161B22, -- 1  PANEL
-    0x64748B, -- 2  DIM
-    0xE2E8F0, -- 3  TEXT
-    0x38BDF8, -- 4  CYAN
-    0x22C55E, -- 5  GREEN
-    0xF59E0B, -- 6  YELLOW
-    0xEF4444, -- 7  RED
-    0xA855F7, -- 8  PURPLE
-    0x334155, -- 9  BTN
-    0x991B1B, -- 10 DANGER
-    0x14532D, -- 11 OK_BG
-    0x78350F, -- 12 WARN_BG
-    0x1E3A8A, -- 13 SEL
-    0x7DD3FC, -- 14 BRIGHT
-    0xFFFFFF, -- 15 WHITE
+    0x080F18, 0x101E2D, 0x94ACC1, 0xD4E4EF,
+    0x4DE0D1, 0x86E6A7, 0xFFCA72, 0xFF858C,
+    0xB9ACFF, 0x203549, 0xA82E42, 0x162838,
+    0x492F22, 0x143F49, 0xF3FBFF, 0x3E5B72,
 }
 
 -- unicode 库获取（OC 全局或 require；兜底为内建 UTF-8 宽度估算）
@@ -245,16 +235,27 @@ function Theme.runCode(running)
     return "[ ]", "已停止", Theme.C.YELLOW
 end
 
+function Theme.progressPercent(ratio)
+    if ratio >= 0.995 and ratio < 1 then return string.format("%.1f%%", math.min(99.9, ratio * 100)) end
+    return string.format("%.0f%%", ratio * 100)
+end
+
 -- 目标/生产状态：返回 tag, text, fg
 function Theme.targetCode(t)
     if type(t) ~= "table" then return "[?]", "未知", Theme.C.DIM end
-    if t.suspended then return "[=]", "挂起", Theme.C.YELLOW end
+    if t.suspendedUntil then return "[!]", "挂起", Theme.C.YELLOW end
+    if t.review then return "[!]", "待核对", Theme.C.YELLOW end
+    if t.enabled and (t.stockError or t.limitError) then return "[!]", "ME异常", Theme.C.RED end
+    if t.waiting then return "[=]", "待机", Theme.C.CYAN end
+    if t.holding and t.satisfied then return "[+]", "达标", Theme.C.GREEN end
+    if t.enabled and t.capped then return "[=]", "原矿满", Theme.C.YELLOW end
+    if t.planError and t.enabled then return "[!]", "无方案", Theme.C.YELLOW end
     if not t.enabled then return "[-]", "停用", Theme.C.DIM end
     local r = tonumber(t.ratio) or 0
     if r >= 1 then return "[+]", "达标", Theme.C.GREEN end
     local g = tonumber(t.goal) or 0
     if g <= 0 then return "[ ]", "无目标", Theme.C.DIM end
-    return "[~]", "生产中", Theme.C.CYAN
+    return "[~]", "待补充", Theme.C.CYAN
 end
 
 -- 秒数格式化为 mm:ss 或 hh:mm:ss（uptime 相对秒，不依赖 os 时钟）

@@ -4,40 +4,58 @@ local unpack = table.unpack or unpack
 
 -- 可调参数默认值（config.reset() 会写回 CONFIG）
 local DEFAULTS = {
+    AUTO_STANDBY = 1,
+    FLUID_RESTART_PERCENT = 90,
+    ITEM_RESTART_PERCENT = 90,
     CHECK_INTERVAL = 10,          -- 调度检查间隔（秒）
     SWITCH_MARGIN = 0.8,          -- 防抖：当前未达标时新目标 ratio 须 < 当前*此值
-    STOP_TIMEOUT = 30,            -- 停机等待上限（秒），超时恢复原生产
+    STOP_TIMEOUT = 30,            -- 停机等待上限（秒）
+    START_TIMEOUT = 30,
+    RETRY_LIMIT = 3,
+    SUSPEND_SECONDS = 300,
     RESCAN_INTERVAL = 300,        -- 设备周期重扫间隔（秒）
     PERSIST_SAVE_INTERVAL = 30,   -- 历史存档最小间隔（秒）
     SAMPLE_INTERVAL = 120,        -- 图表采样间隔（秒）
     MAX_HISTORY_POINTS = 30,      -- 内存曲线点数上限
     STOCK_TTL = 15.0,             -- 库存缓存有效期（秒）
     STOCK_QUERY_INTERVAL = 10.0,  -- 批量预取库存间隔（秒）
-    ME_SCAN_INTERVAL = 10.0,      -- ME 维护器对账间隔（秒）
+    ROTATE_SECONDS = 10,         -- 总览轮播间隔；0 关闭
     PARAM_REFRESH_INTERVAL = 30.0,-- gt_machine 参数刷新/键变化检测间隔（秒）
     STATUS_REFRESH_INTERVAL = 5.0,-- 机器运行状态刷新间隔（秒）
     DRONE_REFRESH_INTERVAL = 10.0,-- 末影箱无人机库存刷新间隔（秒）
     PUMP_BATCH = 64,              -- 泵模块批处理，nil 关闭自动设置
-    PLASMA_LEVEL = 5,             -- 矿机等离子等级（氦=1，钚=5），nil 关闭自动超频
+    PLASMA_LEVEL = 5,             -- 按实际供给的等离子等级估算产速
+    MINER_TIER = 3,
+    MINER_PARALLELS = 8,
+    MINER_COMPUTE = 0,
     SIDE_DRONE = 0,               -- 无人机末影箱方向（sides.down）
     SIDE_INPUT = 1,               -- 矿机输入总线方向（sides.up）
+    SIDE_SAMPLE = 2,              -- 样品箱默认北侧
     LOGS_MAX = 30,                -- 快照日志行数上限
     ALERT_MAX = 100,              -- 告警列表上限
-    MINER_OC_BASE = 2.12,         -- 矿机超频系数基础值
-    MINER_OC_STEP = 0.194,        -- 矿机超频系数每级递减
 }
 
 -- 允许 config.set 修改的参数（含取值范围）
 local TUNABLES = {
+    AUTO_STANDBY = {min = 0, max = 1, integer = true},
+    FLUID_RESTART_PERCENT = {min = 1, max = 100, integer = true},
+    ITEM_RESTART_PERCENT = {min = 1, max = 100, integer = true},
+    START_TIMEOUT = {min = 5, max = 3600, integer = true},
+    RETRY_LIMIT = {min = 0, max = 10, integer = true},
+    SUSPEND_SECONDS = {min = 5, max = 86400, integer = true},
+    ROTATE_SECONDS = {min = 0, max = 3600, nullable = false, integer = true},
     CHECK_INTERVAL = {min = 1, max = 3600, nullable = false, integer = true},
     SWITCH_MARGIN = {min = 0.001, max = 1, nullable = false, integer = false},
     STOP_TIMEOUT = {min = 1, max = 3600, nullable = false, integer = false},
     PUMP_BATCH = {min = 0, max = 1000000, nullable = true, integer = true},
-    PLASMA_LEVEL = {min = 0, max = 10, nullable = true, integer = false},
+    PLASMA_LEVEL = {min = 1, max = 5, integer = true},
+    MINER_TIER = {min = 1, max = 3, integer = true},
+    MINER_PARALLELS = {min = 1, max = 8, integer = true},
+    MINER_COMPUTE = {min = 0, max = 10000000, integer = true},
     SAMPLE_INTERVAL = {min = 1, max = 86400, nullable = false, integer = true},
 }
 
-local TUNABLE_ORDER = {"CHECK_INTERVAL", "SWITCH_MARGIN", "STOP_TIMEOUT", "PUMP_BATCH", "PLASMA_LEVEL", "SAMPLE_INTERVAL"}
+local TUNABLE_ORDER = {"AUTO_STANDBY", "FLUID_RESTART_PERCENT", "ITEM_RESTART_PERCENT", "CHECK_INTERVAL", "SWITCH_MARGIN", "STOP_TIMEOUT", "PUMP_BATCH", "PLASMA_LEVEL", "SAMPLE_INTERVAL", "ROTATE_SECONDS", "MINER_TIER", "MINER_PARALLELS", "MINER_COMPUTE", "START_TIMEOUT", "RETRY_LIMIT", "SUSPEND_SECONDS"}
 
 local CONFIG = {}
 local function reset()
@@ -49,12 +67,12 @@ reset()
 
 local CONST = {
     DRONE_ITEM = "gtnhintergalactic:item.MiningDrone",
-    SEMANTICS = {"planet", "gas", "batch", "program", "oc"},
-    SEMANTIC_SET = {planet = true, gas = true, batch = true, program = true, oc = true},
+    SEMANTICS = {"planet", "gas", "batch", "distance", "parallels"},
+    SEMANTIC_SET = {planet = true, gas = true, batch = true, distance = true, parallels = true},
     PERSIST_VERSION = 2,
-    CONFIG_FILE = "/elevator_config.dat",
-    HISTORY_FILE = "/elevator_history.dat",
-    KINDS = {"pump", "miner", "transposer", "maintainer", "me", "fluid_if", "screen"},
+    CONFIG_FILE = "/elevator_config_v251.dat",
+    HISTORY_FILE = "/elevator_history_v251.dat",
+    KINDS = {"pump", "miner", "transposer", "me", "fluid_if", "screen"},
     REPORT_CONST = {
         HOUR_INTERVAL = 600,      -- 10 分钟一个采样点
         MAX_HOUR_POINTS = 144,    -- 共覆盖近 24 小时
@@ -112,7 +130,7 @@ local function pack(...)
     return {n = select("#", ...), ...}
 end
 
--- 生产参数编码：星球/无人机等级*1000 + 气体/程序号
+-- 生产参数编码：星球/无人机等级*1000 + 气体/采矿距离
 local function encodePara(level, code)
     return (tonumber(level) or 0) * 1000 + (tonumber(code) or 0)
 end
@@ -129,13 +147,6 @@ local function normFluid(name)
     if not raw:find(":", 1, true) then raw = "gregtech:" .. raw end
     local clean = raw:lower():match(":(.+)$") or raw:lower()
     return clean, raw
-end
-
--- 矿机超频系数：2.12 - 0.194 * 等离子等级
-local function minerOC(level)
-    if level == nil then level = CONFIG.PLASMA_LEVEL end
-    if level == nil then return nil end
-    return CONFIG.MINER_OC_BASE - CONFIG.MINER_OC_STEP * tonumber(level)
 end
 
 local function formatUptime(t)
@@ -225,7 +236,6 @@ return {
     encodePara = encodePara,
     decodePara = decodePara,
     normFluid = normFluid,
-    minerOC = minerOC,
     formatUptime = formatUptime,
     formatNumber = formatNumber,
     formatShortNumber = formatShortNumber,

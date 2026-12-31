@@ -1,14 +1,12 @@
-local unpack = table.unpack or unpack
--- input.lua
--- 触摸/键盘路由、命中检测与动作分发。所有业务动作只经 app:_cmd -> backend.command。
--- 模态栈：state.modals 非空时只响应栈顶 modal 层（hit.layer == #modals）的命中与键盘。
-
 local Theme = require("theme")
-local TargetsPage = require("pages.targets")
-
+local TargetsPage = require("pages/targets")
+local Ore = require("ore_picker")
+local Samples = require("frontend/samples")
+local Text = require("textpad")
+local Monitor = require("frontend/monitor")
 local Input = {}
-
-local TAB_ORDER = { "overview", "targets", "charts", "devices", "alerts" }
+local TAB_ORDER = {}
+for i, tab in ipairs(require("layout").TABS) do TAB_ORDER[i] = tab.id end
 
 function Input.hit(rect, x, y)
     if type(rect) ~= "table" then return false end
@@ -45,11 +43,8 @@ local function openEstopConfirm(app)
         type = "confirm",
         title = "紧急停机确认",
         danger = true,
-        lines = {
-            "确认立即紧急停止全部泵与矿机？",
-            "将执行 emergency_stop：全部通道立即停止。",
-            "系统运行标志将被置为停止 (running=false)。",
-        },
+        accept = "紧急停机",
+        lines = {"立即停止全部泵与矿机？", "当前切换任务将取消，自动调度将关闭。"},
         onOk = function() app:_cmd("emergency_stop", {}) end,
     })
 end
@@ -61,6 +56,15 @@ local function openGoalEditor(app, key, goal)
 end
 
 local actions = {}
+
+actions["diagnostics"] = function(app) app.state.diagnostics = true return true end
+
+actions["targets.filter"] = function(app, filter)
+    local st = app.state
+    st.targetFilter, st.selectedTarget, st.lastTargetKey = filter, nil, nil
+    st.pages.targets, st.targetDetail, st.tab = 1, false, "targets"
+    return true
+end
 
 actions["modal.block"] = function(app) return true end
 actions["modal.close"] = function(app) app:_popModal() return true end
@@ -83,6 +87,7 @@ actions["tab.switch"] = function(app, data)
     for _, id in ipairs(TAB_ORDER) do
         if id == data then
             app.state.tab = data
+            if data == "devices" then app.state.devicesCompactMode = "list" end
             return true
         end
     end
@@ -95,7 +100,8 @@ actions["start.open"] = function(app)
     app:_pushModal({
         type = "confirm",
         title = "启动调度确认",
-        lines = { "确认启动太空电梯自动调度？", "启动后调度器将按目标 ratio 自动分配生产。" },
+        accept = "启动调度",
+        lines = { "启动太空电梯自动调度？", "泵和矿机会优先补充库存比例最低的目标。" },
         onOk = function() app:_cmd("start", {}) end,
     })
     return true
@@ -106,7 +112,8 @@ actions["stop.open"] = function(app)
         type = "confirm",
         title = "停止调度确认",
         danger = true,
-        lines = { "确认停止当前生产调度？", "如需紧急立即停机请使用紧急停机按钮。" },
+        accept = "停止调度",
+        lines = { "停止当前生产调度？", "泵和矿机将停止工作，保留已有目标设置。" },
         onOk = function() app:_cmd("stop", {}) end,
     })
     return true
@@ -132,7 +139,6 @@ actions["overview.rescan"] = function(app) app:_cmd("rescan", {}) return true en
 actions["devices.rescan"] = function(app) app:_cmd("rescan", {}) return true end
 actions["overview.ackAll"] = function(app) app:_cmd("alert.ackAll", {}) return true end
 actions["alerts.ackAll"] = function(app) app:_cmd("alert.ackAll", {}) return true end
-actions["wizard.done"] = function(app) app:_cmd("wizard.done", {}) return true end
 
 actions["overview.target"] = function(app, data)
     if data == nil then return false end
@@ -151,20 +157,29 @@ end
 
 actions["targets.compactRow"] = function(app, data)
     app.state.selectedTarget = data
-    local t = findTarget(app.state.lastSnapshot, data)
-    openGoalEditor(app, data, t and t.goal or 0)
+    app.state.targetDetail = true
     return true
 end
 
-actions["target.toggleSource"] = function(app, data)
-    if type(data) ~= "table" or not data.key then return false end
-    local nextSrc = data.source == "ME" and "GUI" or "ME"
-    app:_cmd("target.set", { key = data.key, source = nextSrc })
+actions["targets.back"] = function(app)
+    app.state.targetDetail = false
+    return true
+end
+
+actions["target.resume"] = function(app, data)
+    app:_pushModal({type = "confirm", title = "解除挂起", accept = "重新尝试",
+        lines = {"解除挂起：" .. data.label .. "？", "调度运行时将重新检查库存与生产条件。"},
+        onOk = function() app:_cmd("target.resume", {key = data.key}) end})
     return true
 end
 
 actions["target.toggleEnabled"] = function(app, data)
     if type(data) ~= "table" or not data.key then return false end
+    if data.review then return actions["picker.itemOpen"](app, data) end
+    if not data.enabled and (data.goal <= 0 or data.batch <= 0) then
+        app:_toast("请先设置有效的目标量与生产参数", "warn")
+        return true
+    end
     app:_cmd("target.set", { key = data.key, enabled = not data.enabled })
     return true
 end
@@ -175,11 +190,53 @@ actions["target.editGoal"] = function(app, data)
     return true
 end
 
-actions["target.editBatch"] = function(app, data)
-    if type(data) ~= "table" or not data.key then return false end
-    pushNumpad(app, "设置目标批量 batch", data.batch or 0, function(num)
-        app:_cmd("target.set", { key = data.key, batch = num })
+local function editParams(app, item, batch, save)
+    batch = math.floor(tonumber(batch) or 0)
+    app:_pushModal({type = "params", item = item, values = {
+        math.max(1, math.floor(batch / 1000)), math.max(item and 0 or 1, batch % 1000)}, save = save})
+    return true
+end
+
+actions["target.editBatch"] = function(app, t)
+    if t.review then return actions["picker.itemOpen"](app, t) end
+    return editParams(app, t.kind == "item", t.batch, function(n)
+        return app:_cmd("target.set", {key = t.key, batch = n})
     end)
+end
+
+actions["target.resetBatch"] = function(app, t)
+    app:_pushModal({type = "confirm", title = "恢复默认参数", accept = "恢复",
+        lines = {"恢复 " .. t.label .. " 的默认星球和气体？"},
+        onOk = function() app:_cmd("target.set", {key = t.key, resetBatch = true}) end})
+    return true
+end
+
+local function setPart(app, m, i, n)
+    local min = (i == 2 and m.item) and 0 or 1
+    local max = m.item and (i == 1 and 13 or 300) or (i == 1 and 99 or 999)
+    if n < min or n > max or n ~= math.floor(n) then
+        app:_toast("请输入 " .. min .. " 至 " .. max .. " 的整数", "warn")
+    else
+        m.values[i] = math.floor(n)
+    end
+    return true
+end
+
+actions["params.step"] = function(app, data)
+    local m = topModal(app.state)
+    return setPart(app, m, data[1], m.values[data[1]] + data[2])
+end
+
+actions["params.edit"] = function(app, i)
+    local m = topModal(app.state)
+    pushNumpad(app, i == 1 and (m.item and "无人机等级" or "星球") or (m.item and "采矿距离" or "气体"),
+        m.values[i], function(n) setPart(app, m, i, n) end)
+    return true
+end
+
+actions["params.save"] = function(app)
+    local m = topModal(app.state)
+    if m.save(m.values[1] * 1000 + m.values[2]) then app:_popModal() end
     return true
 end
 
@@ -192,113 +249,108 @@ end
 actions["target.removeOpen"] = function(app, data)
     if type(data) ~= "table" or not data.key then return false end
     local label = tostring(data.label or data.key)
-    local lines = { "目标: " .. label, "此操作属于危险操作，是否继续？" }
-    if data.source == "ME" then
-        lines[#lines + 1] = "注意: ME 来源目标将由后端停用（不物理删除）。"
-    else
-        lines[#lines + 1] = "GUI 目标将被移除（target.remove）。"
-    end
-    local key = data.key
-    app:_pushModal({
-        type = "confirm",
-        title = "危险操作二次确认",
-        danger = true,
-        lines = lines,
-        onOk = function() app:_cmd("target.remove", { key = key }) end,
-    })
+    if data.preset then app:_toast("预置流体可以停用", "warn"); return true end
+    app:_pushModal({type = "confirm", danger = true, title = "删除目标", accept = "删除",
+        lines = {"删除目标：" .. label .. "？", "删除后需重新添加目标。"},
+        onOk = function()
+            if app:_cmd("target.remove", {key = data.key}) then
+                app.state.targetDetail = false
+                if app.state.chartKey == data.key then actions["chart.overview"](app) end
+            end
+        end})
     return true
 end
 
-actions["picker.fluidOpen"] = function(app)
-    app.state.pages.fluidPicker = 1
-    app:_pushModal({ type = "fluid_picker", search = "", selectedKey = nil, goal = "10000", batch = "64" })
+local function pickSample(app, item, target, goal)
+    local picker = Ore.open(app, target, item, goal)
+    if picker.id then Monitor.open(app, picker) end
     return true
 end
 
-actions["picker.itemOpen"] = function(app)
-    app:_pushModal({ type = "item_add", itemName = "", label = "", goal = "10000", batch = "1", focus = "itemName" })
+actions["picker.itemOpen"] = function(app, target)
+    if target then return pickSample(app, nil, target) end
+    Samples.open(app, function(item) pickSample(app, item) end, true)
     return true
 end
 
-actions["fluid.clearSearch"] = function(app)
+actions["samples.catalog"] = function(app)
+    app:_popModal()
+    Ore.open(app)
+    return true
+end
+
+actions["samples.batch"] = function(app)
     local m = topModal(app.state)
-    if m and m.type == "fluid_picker" then
-        m.search = ""
-        m.selectedKey = nil
-        app.state.pages.fluidPicker = 1
-    end
+    if m.pending or #m.all == 0 then return false end
+    require("frontend/importer").open(app, m.all, pushNumpad)
     return true
 end
 
-actions["fluid.searchSet"] = function(app, data)
+actions["samples.manual"] = function(app)
+    app:_popModal()
+    app:_pushModal({type = "item_add", itemName = "", label = "", goal = "10000", focus = "itemName"})
+    return true
+end
+
+actions["ore.sample"] = function(app)
     local m = topModal(app.state)
-    if m and m.type == "fluid_picker" then
-        m.search = tostring(data or "")
-        m.selectedKey = nil
-        app.state.pages.fluidPicker = 1
-    end
+    Samples.open(app, function(item)
+        Ore.bind(app, m, item)
+        if m.id then Monitor.open(app, m) end
+    end)
     return true
 end
 
-actions["fluid.select"] = function(app, data)
+actions["ore.back"] = function(app) topModal(app.state).details = false; return true end
+
+actions["ore.clear"] = function(app)
+    Ore.filter(app, topModal(app.state), "")
+    return true
+end
+
+actions["ore.select"] = function(app, id)
     local m = topModal(app.state)
-    if m and m.type == "fluid_picker" and type(data) == "table" then
-        m.selectedKey = data.key
-        m.selectedLabel = data.label
-    end
+    m.id, m.details, m.explicit = id, true, true
+    Ore.refresh(m, app.state.lastSnapshot)
     return true
 end
 
-actions["fluid.editGoal"] = function(app)
+actions["ore.mode"] = function(app, mode)
     local m = topModal(app.state)
-    if m and m.type == "fluid_picker" then
-        local picker = m
-        pushNumpad(app, "设置新流体目标量", picker.goal, function(num)
-            picker.goal = tostring(math.floor(num + 0.5))
-        end)
-    end
+    m.mode = mode
+    Ore.refresh(m, app.state.lastSnapshot)
     return true
 end
 
-actions["fluid.editBatch"] = function(app)
+actions["ore.goal"] = function(app)
     local m = topModal(app.state)
-    if m and m.type == "fluid_picker" then
-        local picker = m
-        pushNumpad(app, "设置新流体批量", picker.batch, function(num)
-            picker.batch = tostring(math.floor(num + 0.5))
-        end)
-    end
+    pushNumpad(app, "采矿库存目标", m.goal, function(n) m.goal = tostring(math.floor(n)) end)
     return true
 end
 
-local function addFluidFromModal(app, m)
-    if not m.selectedKey then
-        app:_toast("请先选择一个流体", "warn")
-        return false
-    end
-    local goal, gerr = Theme.parseAmount(m.goal)
-    local batch, berr = Theme.parseAmount(m.batch)
-    if not goal then app:_toast(tostring(gerr), "error") return false end
-    if not batch then app:_toast(tostring(berr), "error") return false end
-    local ok = app:_cmd("target.add", {
-        kind = "fluid",
-        fluidKey = m.selectedKey,
-        label = m.selectedLabel or m.selectedKey,
-        goal = goal,
-        batch = batch,
-        source = "GUI",
-    }, true)
-    if ok then
-        app:_popModal()
-        app:_toast("已添加流体目标: " .. tostring(m.selectedLabel or m.selectedKey), "ok")
-    end
-    return true
-end
-
-actions["fluid.add"] = function(app)
+actions["ore.search"] = function(app)
     local m = topModal(app.state)
-    if m and m.type == "fluid_picker" then return addFluidFromModal(app, m) end
-    return false
+    Text.open(app, "搜索  /  拼音、中文、ID、编号", m.query, 160, function(q) Ore.filter(app, m, q) end)
+    return true
+end
+
+actions["ore.apply"] = function(app)
+    local m = topModal(app.state)
+    if not m.id then app:_toast("请点选开采产物", "warn"); return true end
+    return Monitor.open(app, m)
+end
+
+actions["monitor.save"] = function(app)
+    local key = Monitor.save(app, topModal(app.state))
+    if key then
+        actions["targets.filter"](app, "item")
+        app.state.selectedTarget = key
+    end
+    return true
+end
+
+actions["text.key"] = function(app, key)
+    return Text.key(app, topModal(app.state), key)
 end
 
 actions["item.focus"] = function(app, data)
@@ -309,12 +361,21 @@ actions["item.focus"] = function(app, data)
     return true
 end
 
-actions["item.preset"] = function(app, data)
+actions["item.keyboard"] = function(app)
     local m = topModal(app.state)
-    if m and m.type == "item_add" and type(data) == "table" then
-        m.itemName = tostring(data.name or "")
-        m.label = tostring(data.label or "")
-    end
+    local field = m.focus
+    Text.open(app, field == "label" and "显示名称" or "库存物品 ID", m[field], 160, function(value) m[field] = value end)
+    return true
+end
+
+actions["item.sample"] = function(app)
+    local m = topModal(app.state)
+    require("frontend/samples").open(app, function(item)
+        m.sample = item
+        m.itemName = item.name .. ":" .. math.floor(item.damage)
+        m.label = item.label
+        app:_toast(item.error and "样品已识别，ME 暂不可读" or "ME 库存：" .. Theme.comma(item.count), item.error and "warn" or "ok")
+    end)
     return true
 end
 
@@ -329,42 +390,20 @@ actions["item.editGoal"] = function(app)
     return true
 end
 
-actions["item.editBatch"] = function(app)
-    local m = topModal(app.state)
-    if m and m.type == "item_add" then
-        local item = m
-        pushNumpad(app, "设置新物品批量", item.batch, function(num)
-            item.batch = tostring(math.floor(num + 0.5))
-        end)
-    end
-    return true
-end
-
 local function addItemFromModal(app, m)
     local name = tostring(m.itemName or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    if name == "" then
-        app:_toast("请先用键盘输入物品 ID 或点击预设物品", "warn")
-        return false
+    local raw, meta = name:match("^(.+:.+):(%d+)$")
+    name = raw or name
+    if not name:match("^[%w_%.%-]+:[%w_%.%/-]+$") or (meta and tonumber(meta) > 2147483647) then
+        app:_toast("请填写物品 ID：模组名:物品名[:Damage]", "warn")
+        return true
     end
-    local goal, gerr = Theme.parseAmount(m.goal)
-    local batch, berr = Theme.parseAmount(m.batch)
-    if not goal then app:_toast(tostring(gerr), "error") return false end
-    if not batch then app:_toast(tostring(berr), "error") return false end
-    local label = tostring(m.label or "")
-    if label == "" then label = name end
-    local ok = app:_cmd("target.add", {
-        kind = "item",
-        itemName = name,
-        label = label,
-        goal = goal,
-        batch = batch,
-        source = "GUI",
-    }, true)
-    if ok then
-        app:_popModal()
-        app:_toast("已添加物品目标: " .. label, "ok")
+    local item = {name = name, label = m.label ~= "" and m.label or name, damage = tonumber(meta) or 0}
+    if m.sample and item.name == m.sample.name and item.damage == m.sample.damage then
+        item.oreNames, item.sampleLabel = m.sample.oreNames, m.sample.label
     end
-    return true
+    app:_popModal()
+    return pickSample(app, item, nil, m.goal)
 end
 
 actions["item.add"] = function(app)
@@ -390,7 +429,7 @@ end
 
 actions["chart.step"] = function(app, data)
     local snap = app.state.lastSnapshot
-    local list = (type(snap) == "table" and type(snap.targets) == "table") and snap.targets or {}
+    local list = TargetsPage.filtered(snap, {targetFilter = "enabled"})
     if #list == 0 then return false end
     local curKey = app.state.chartKey or (type(snap.charts) == "table" and type(snap.charts.detail) == "table" and snap.charts.detail.key)
     local idx = 1
@@ -410,45 +449,104 @@ actions["chart.step"] = function(app, data)
 end
 
 actions["chart.dim"] = function(app, data)
-    local dim = (data == "day") and "day" or "hour"
-    app.state.chartDim = dim
-    app:_cmd("chart.dim", { dim = dim }, true)
+    if data ~= "recent" and data ~= "hour" and data ~= "day" then return false end
+    app.state.chartDim = data
+    if data ~= "recent" then app:_cmd("chart.dim", {dim = data}, true) end
     return true
 end
 
 actions["devices.select"] = function(app, data)
     app.state.selectedDevice = data
+    app.state.pages.deviceParams = 1
+    if app.L.W < 78 then app.state.devicesCompactMode = "detail" end
+    return true
+end
+
+actions["target.threshold"] = function(app, t)
+    app:_pushModal({type = "threshold", target = t})
+    return true
+end
+
+actions["threshold.set"] = function(app, value)
+    local t = topModal(app.state).target
+    local function save(n)
+        if app:_cmd("target.threshold", {key = t.key, value = n}) then app:_popModal() end
+    end
+    if value == "edit" then
+        pushNumpad(app, "重启百分比  1 至 100", t.restartPercent, save)
+    elseif value == "default" then save(false)
+    else save(value) end
+    return true
+end
+
+actions["devices.address"] = function(app, dev)
+    local function read(obj, method)
+        local ok, value = pcall(function() return obj[method]() end)
+        return ok and value or "暂不可读"
+    end
+    app:_pushModal({type = "address", device = dev, host = read(app.env.computer, "address"),
+        screen = read(app.gpu, "getScreen")})
+    return true
+end
+
+actions["devices.standby"] = function(app)
+    local value = app.state.lastSnapshot.tunables.AUTO_STANDBY == 1 and 0 or 1
+    app:_cmd("config.set", {name = "AUTO_STANDBY", value = value})
+    return true
+end
+
+actions["devices.configSelect"] = function(app, name) app.state.configName = name return true end
+actions["devices.candidate"] = function(app, key) app.state.candidate = key return true end
+actions["devices.rotate"] = function(app)
+    local interval = app.state.lastSnapshot.tunables.ROTATE_SECONDS or 0
+    app:_cmd("config.set", {name = "ROTATE_SECONDS", value = interval > 0 and 0 or 10})
     return true
 end
 
 actions["devices.calibKind"] = function(app, data)
+    app.state.candidate = nil
+    app.state.calibSemantic = data == "miner" and "distance" or "planet"
     if data == "miner" or data == "pump" then app.state.calibKind = data return true end
     return false
 end
 
 actions["devices.cycleSem"] = function(app, data)
+    app.state.candidate = nil
     if type(data) == "string" then app.state.calibSemantic = data return true end
     return false
 end
 
 actions["devices.paramMap"] = function(app, data)
     if type(data) ~= "table" then return false end
-    app:_cmd("param.map", { kind = data.kind, semantic = data.semantic, key = data.key })
+    if app:_cmd("param.map", data) then app.state.candidate = nil end
     return true
 end
 
 actions["devices.configOpen"] = function(app, data)
     if type(data) ~= "table" then return false end
     local name = tostring(data.name or "")
-    pushNumpad(app, "可调参数 " .. name, data.value, function(num)
-        app.state.configLocal[name] = num
+    pushNumpad(app, data.label or name, data.value == false and "关闭" or data.value, function(num)
         app:_cmd("config.set", { name = name, value = num })
     end)
     return true
 end
 
 actions["devices.compactMode"] = function(app, data)
-    app.state.devicesCompactMode = (data == "calib") and "calib" or "list"
+    app.state.devicesCompactMode = data
+    return true
+end
+
+actions["alerts.sensor"] = function(app, address)
+    local m = topModal(app.state)
+    if not m or m.type ~= "alert_detail" then return false end
+    m.sensor, m.sensorError = app.backend.sensor(address)
+    app.state.pages.sensor = 1
+    return true
+end
+
+actions["alerts.detail"] = function(app, data)
+    app.state.pages.sensor = 1
+    app:_pushModal({type = "alert_detail", alert = data})
     return true
 end
 
@@ -527,6 +625,17 @@ actions["numpad.ok"] = function(app)
 end
 
 function Input.runAction(app, action, data, hit)
+    if action == "drone.refresh" then return app:_cmd("ports.inspect", {}, true) end
+    if action:sub(1, 7) == "import." then return require("frontend/importer").handle(app, action, data) end
+    if action:sub(1, 8) == "samples." and not actions[action] then return Samples.handle(app, action, data) end
+    if action:sub(1, 6) == "ports." then return require("frontend/ports").handle(app, action, data) end
+    if action == "monitor.strategy" then
+        local picker = topModal(app.state).picker
+        picker.mode = data
+        Ore.refresh(picker, app.state.lastSnapshot)
+        return true
+    end
+    if action:sub(1, 8) == "monitor." and action ~= "monitor.save" then return Monitor.action(app, action, pushNumpad) end
     local fn = actions[action]
     if type(fn) ~= "function" then return false end
     local ok, res = pcall(fn, app, data, hit)
@@ -542,6 +651,11 @@ function Input.touch(app, x, y)
     y = math.floor(tonumber(y) or 0)
     if x < 1 or y < 1 then return false end
     local st = app.state
+    if st.diagnostics then
+        st.diagnostics = false
+        if not Input.hit(app.L.estop, x, y) then return true end
+    end
+    if st.blockTouch then return false end
     if not st.rendered or type(st.hits) ~= "table" then
         app:_refresh()
     end
@@ -550,9 +664,8 @@ function Input.touch(app, x, y)
     for i = #hits, 1, -1 do
         local h = hits[i]
         if type(h) == "table" and (h.layer or 0) == topLayer and Input.hit(h, x, y) then
-            local handled = Input.runAction(app, h.action, h.data, h)
-            app:_refresh()
-            return handled or true
+            Input.runAction(app, h.action, h.data, h)
+            return true
         end
     end
     -- 模态打开时点空白处也拦截，不透传到背景
@@ -567,7 +680,7 @@ local function backspaceText(s)
     return Theme.usub(s, 1, n - 1)
 end
 
-local function normalizeChar(ch, code)
+local function normalizeChar(ch, code, unicode)
     local s = nil
     local c = tonumber(code) or 0
     if type(ch) == "string" then
@@ -588,13 +701,61 @@ local function normalizeChar(ch, code)
         if ch == 13 or ch == 10 then c = c ~= 0 and c or 28
         elseif ch == 8 then c = c ~= 0 and c or 14
         elseif ch == 9 then c = c ~= 0 and c or 15
-        elseif ch >= 32 and ch < 127 then s = string.char(ch) end
+        elseif ch >= 32 and ch < 127 then s = string.char(ch)
+        elseif ch >= 128 and unicode and unicode.char then s = unicode.char(ch) end
     end
     return s, c
 end
 
+function Input.paste(app, text)
+    local m = topModal(app.state)
+    if not m or app.state.diagnostics or type(text) ~= "string" then return false end
+    text = Text.clean(text)
+    if text == "" then return false end
+    if m.type == "samples" then
+        require("frontend/samples").filter(app, m, Text.append(app, m.query, text, 160))
+    elseif m.type == "ore" then
+        Ore.filter(app, m, Text.append(app, m.query, text, 160))
+    elseif m.type == "item_add" then
+        m[m.focus] = Text.append(app, m[m.focus], text, 160)
+    elseif m.type == "textpad" then
+        m.text = Text.append(app, m.text, text, m.limit)
+    elseif m.type == "numpad" then
+        local nextText = m.text .. text:upper():gsub("[,， ]", "")
+        if #nextText > 20 or not Theme.parseAmount(nextText) then app:_toast("请粘贴有效数值", "warn"); return true end
+        m.text, m.err = nextText, nil
+    else return false end
+    return true
+end
+
 local function handleModalKey(app, m, s, code)
-    if m.type == "numpad" then
+    if m.type == "address" or m.type == "threshold" then
+        if code == 1 or (code == 28 and m.type == "address") then app:_popModal()
+        elseif code == 28 then actions["threshold.set"](app, "edit") end
+        return true
+    elseif m.type == "importer" then
+        if code == 1 then app:_popModal() end
+        return true
+    elseif m.type == "samples" then
+        if code == 1 then app:_popModal()
+        elseif code == 14 then require("frontend/samples").filter(app, m, backspaceText(m.query))
+        elseif s then Input.paste(app, s) end
+        return true
+    elseif m.type == "droneInspect" then
+        if code == 1 then app:_popModal()
+        elseif code == 28 then app:_cmd("ports.inspect", {}, true) end
+        return true
+    elseif m.type == "monitor" then
+        if code == 1 then app:_popModal()
+        elseif code == 28 then actions["monitor.save"](app) end
+        return true
+    elseif m.type == "textpad" then
+        if code == 1 then app:_popModal()
+        elseif code == 28 then Text.key(app, m, "ok")
+        elseif code == 14 then Text.key(app, m, "back")
+        elseif s then Input.paste(app, s) end
+        return true
+    elseif m.type == "numpad" then
         if code == 28 then return Input.runAction(app, "numpad.ok") end
         if code == 1 then return Input.runAction(app, "numpad.cancel") end
         if code == 14 then return Input.runAction(app, "numpad.key", "back") end
@@ -606,43 +767,27 @@ local function handleModalKey(app, m, s, code)
         if code == 28 or s == "y" or s == "Y" then return Input.runAction(app, "confirm.ok") end
         if code == 1 or s == "n" or s == "N" then return Input.runAction(app, "confirm.cancel") end
         return true
-    elseif m.type == "fluid_picker" then
-        if code == 1 then Input.runAction(app, "modal.close")
-        elseif code == 14 then
-            m.search = backspaceText(m.search)
-            m.selectedKey = nil
-            app.state.pages.fluidPicker = 1
-        elseif code == 28 then
-            if m.selectedKey then
-                addFluidFromModal(app, m)
-            else
-                local first = TargetsPage.filteredFluids(m.search)[1]
-                if first then m.selectedKey, m.selectedLabel = first.key, first.label end
-            end
-        elseif code == 200 or code == 208 then
-            local list = TargetsPage.filteredFluids(m.search)
-            if #list > 0 then
-                local idx = 0
-                for i, f in ipairs(list) do if f.key == m.selectedKey then idx = i break end end
-                local step = code == 208 and 1 or -1
-                idx = (idx - 1 + step) % #list + 1
-                m.selectedKey, m.selectedLabel = list[idx].key, list[idx].label
-            end
-        elseif s and #s == 1 and s:byte(1) >= 32 and s:byte(1) < 127 then
-            m.search = tostring(m.search or "") .. s
-            m.selectedKey = nil
-            app.state.pages.fluidPicker = 1
-        end
+    elseif m.type == "params" or m.type == "alert_detail" then
+        if code == 1 then app:_popModal()
+        elseif code == 28 and m.type == "params" then actions["params.save"](app) end
+        return true
+    elseif m.type == "ore" then
+        if code == 1 then app:_popModal()
+        elseif code == 28 and m.id then
+            if m.details or not app.L.compact then actions["ore.apply"](app) else actions["ore.select"](app, m.id) end
+        elseif code == 14 then Ore.filter(app, m, backspaceText(m.query))
+        elseif s then Input.paste(app, s) end
         return true
     elseif m.type == "item_add" then
         if code == 1 then Input.runAction(app, "modal.close")
+        elseif code == 15 then m.focus = m.focus == "label" and "itemName" or "label"
         elseif code == 28 then addItemFromModal(app, m)
         elseif code == 14 then
             local f = m.focus == "label" and "label" or "itemName"
             m[f] = backspaceText(m[f])
-        elseif s and #s == 1 and s:byte(1) >= 32 and s:byte(1) < 127 then
+        elseif s and s:byte(1) >= 32 and s:byte(1) ~= 127 then
             local f = m.focus == "label" and "label" or "itemName"
-            m[f] = tostring(m[f] or "") .. s
+            Input.paste(app, s)
         end
         return true
     end
@@ -650,14 +795,20 @@ local function handleModalKey(app, m, s, code)
 end
 
 function Input.key(app, ch, code)
-    local s, c = normalizeChar(ch, code)
+    local s, c = normalizeChar(ch, code, app.env and app.env.unicode)
     local st = app.state
     local m = topModal(st)
+    if c == 61 or (not m and (s == "p" or s == "P")) then
+        st.diagnostics = not st.diagnostics
+        return true
+    end
+    if st.diagnostics then
+        st.diagnostics = false
+        if m or c == 1 or c == 28 then return true end
+    end
     local handled = false
     if m then
-        handled = handleModalKey(app, m, s, c)
-        app:_refresh()
-        return handled
+        return handleModalKey(app, m, s, c)
     end
 
     if c == 15 then
@@ -666,7 +817,11 @@ function Input.key(app, ch, code)
         st.tab = TAB_ORDER[idx % #TAB_ORDER + 1]
         handled = true
     elseif c == 1 then
-        if st.tab ~= "overview" then st.tab = "overview" handled = true end
+        if st.tab == "targets" and st.targetDetail then st.targetDetail = false
+        elseif st.tab == "charts" and st.chartView == "detail" then Input.runAction(app, "chart.overview")
+        elseif st.tab == "devices" and st.devicesCompactMode ~= "list" then st.devicesCompactMode = "list"
+        else st.tab = "overview" end
+        handled = true
     elseif s and #s == 1 and s:byte(1) then
         local b = s:byte(1)
         if s >= "1" and s <= "5" then
@@ -685,12 +840,9 @@ function Input.key(app, ch, code)
                 app:_cmd("alert.ackAll", {})
                 handled = true
             elseif st.tab == "targets" then
-                if k == "n" then handled = Input.runAction(app, "picker.fluidOpen")
+                if k == "n" then handled = Input.runAction(app, "picker.itemOpen")
                 elseif k == "g" then
                     local t = findTarget(st.lastSnapshot, st.selectedTarget)
-                    if not t and type(st.lastSnapshot) == "table" and type(st.lastSnapshot.targets) == "table" then
-                        t = st.lastSnapshot.targets[1]
-                    end
                     if t then
                         st.selectedTarget = t.key
                         handled = Input.runAction(app, "target.editGoal", { key = t.key, goal = t.goal })
@@ -699,7 +851,7 @@ function Input.key(app, ch, code)
                     local t = findTarget(st.lastSnapshot, st.selectedTarget)
                     if t then
                         handled = Input.runAction(app, "target.removeOpen",
-                            { key = t.key, label = t.label, source = t.source })
+                            t)
                     end
                 end
             elseif st.tab == "charts" then
@@ -713,7 +865,7 @@ function Input.key(app, ch, code)
         if c == 203 then handled = Input.runAction(app, "chart.step", -1)
         elseif c == 205 then handled = Input.runAction(app, "chart.step", 1) end
     elseif not handled and st.tab == "targets" and (c == 200 or c == 208) then
-        local list = (type(st.lastSnapshot) == "table" and type(st.lastSnapshot.targets) == "table") and st.lastSnapshot.targets or {}
+        local list = TargetsPage.filtered(st.lastSnapshot or {}, st)
         if #list > 0 then
             local idx = 1
             for i, t in ipairs(list) do if type(t) == "table" and t.key == st.selectedTarget then idx = i break end end
@@ -723,7 +875,6 @@ function Input.key(app, ch, code)
         end
     end
 
-    if handled then app:_refresh() end
     return handled
 end
 

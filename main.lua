@@ -1,18 +1,31 @@
 -- main.lua
--- 太空电梯总控 v2 入口：装配后端/前端，事件循环，tick 与限频渲染。
--- 循环每轮调用 b.tick(now)（后端内部按各子系统间隔门控），渲染限频 ~4fps 或脏时。
+-- 太空电梯总控 v2.5.1：输入和后端调度优先，空闲时分批预绘制。
 -- 每个事件 handler 独立 xpcall；异常计数 + 告警后循环继续；interrupted 时保存并退出。
-local unpack = table.unpack or unpack
-
-local srcPath = (debug.getinfo(1, "S") and debug.getinfo(1, "S").source or ""):gsub("^@", "")
-local appDir = srcPath:match("^(.*)[/\\][^/\\]*$") or ""
-if appDir ~= "" then
-    package.path = appDir .. "/?.lua;" .. appDir .. "/?/init.lua;"
-        .. appDir .. "/backend/?.lua;" .. appDir .. "/frontend/?.lua;"
-        .. package.path
+local autorun = not _G.ELEVATOR_NO_AUTORUN
+local traceback = debug and debug.traceback or tostring
+local function progress(stage)
+    if autorun then pcall(print, "[Elevator v2.5.1] " .. stage) end
 end
 
-local cfg = require("config")
+progress("main.lua")
+local info = debug and debug.getinfo and debug.getinfo(1, "S")
+local source = (info and info.source or ""):gsub("^@", "")
+local appDir = source:match("^(.*)[/\\][^/\\]*$")
+local launch = ...
+if type(launch) == "table" and launch.appDir then
+    appDir = launch.appDir
+elseif not appDir and autorun then
+    local ok, shell = pcall(require, "shell")
+    if ok then
+        local path = shell.getRunningProgram and shell.getRunningProgram() or ""
+        appDir = path:match("^(.*)/main%.lua$") or shell.getWorkingDirectory()
+    end
+end
+local originalPath = package.path
+appDir = appDir or "."
+local paths = appDir .. "/?.lua;" .. appDir .. "/?/init.lua;"
+    .. appDir .. "/backend/?.lua;" .. appDir .. "/frontend/?.lua;"
+if package.path:sub(1, #paths) ~= paths then package.path = paths .. package.path end
 
 local M = {}
 
@@ -36,9 +49,9 @@ M.makeEnv = makeEnv
 local function loadFrontend(opts)
     if opts and opts.headless then return nil end
     if opts and opts.frontend then return opts.frontend end
-    local ok, fe = pcall(require, "frontend")
-    if ok and type(fe) == "table" and type(fe.new) == "function" then return fe end
-    return nil
+    local fe = require("frontend")
+    assert(type(fe) == "table" and type(fe.new) == "function", "frontend/init.lua 无效")
+    return fe
 end
 
 local function showExitMessage(gpu)
@@ -61,13 +74,16 @@ function M.run(env, opts)
     opts = opts or {}
     local computer = env.computer
     local event = env.event
+    assert(event and event.pull, "OpenOS event.pull 不可用")
+    assert(computer and computer.uptime, "OpenOS computer.uptime 不可用")
+    progress("backend")
+    local cfg = require("config")
     local Backend = require("backend")
-
+    progress("frontend")
+    local frontend = loadFrontend(opts)
     local b = Backend.new(env)
-    local bootOk, bootErr = pcall(b.boot)
-    if not bootOk then
-        b.noteTickError("boot 异常: " .. tostring(bootErr))
-    end
+    local bootOk, bootErr = b.boot(progress)
+    assert(bootOk, bootErr or "后端启动失败")
 
     local gpu = nil
     do
@@ -75,23 +91,26 @@ function M.run(env, opts)
         if okG then gpu = g end
     end
 
-    local f = nil
-    local frontend = loadFrontend(opts)
+    local f
     if frontend then
-        local okF, errF = pcall(function()
-            f = frontend.new(gpu, b, env)
-            if f and f.init then f.init() end
-        end)
-        if not okF then
-            b.noteRenderError("前端初始化失败: " .. tostring(errF))
-            f = nil
+        progress("gpu.init")
+        if gpu then
+            pcall(function()
+                if not gpu.getScreen() then
+                    local screen = env.component.screen
+                    if screen then gpu.bind(screen.address) end
+                end
+            end)
         end
-    else
-        b.log("[警告] 前端模块不可用，以无头模式运行")
+        f = frontend.new(gpu, b, env)
+        local ready, reason = f.init()
+        if ready == false then error(reason or "前端初始化失败") end
+        if f.state and f.state.headless then progress("等待显卡或屏幕连接") end
     end
 
     local PULL_TIMEOUT = tonumber(opts.pullTimeout) or 0.5
-    local RENDER_INTERVAL = tonumber(opts.renderInterval) or 0.25
+    local RENDER_INTERVAL = tonumber(opts.renderInterval) or 1
+    local lastInput = 0
     local maxLoops = tonumber(opts.maxLoops)
     local loops = 0
     local stopReason = nil
@@ -110,12 +129,19 @@ function M.run(env, opts)
 
     local function tryRender()
         if not f or not f.render then return end
-        local ok, err = pcall(function()
-            local snap = b.snapshot()
-            f.render(snap)
+        local ok, result, detail = pcall(function()
+            return f.render(b.snapshot(f.state))
         end)
-        if not ok then
+        local err
+        if not ok then err = result
+        elseif result == false then err = detail or "render failed"
+        elseif type(detail) == "table" then err = detail.error end
+        if err then
             b.noteRenderError(tostring(err))
+            if loops == 0 then
+                pcall(function() gpu.setActiveBuffer(0) end)
+                progress("首屏失败: " .. tostring(err))
+            end
         end
     end
 
@@ -141,7 +167,9 @@ function M.run(env, opts)
 
         local gotName, a1, a2, a3 = nil, nil, nil, nil
         if event and type(event.pull) == "function" then
-            local r = cfg.pack(pcall(event.pull, PULL_TIMEOUT))
+            local timeout = b.probing() and math.min(PULL_TIMEOUT, 0.15) or PULL_TIMEOUT
+            if f and ((f.warming and f.warming()) or (f.sampling and f.sampling())) then timeout = math.min(timeout, 0.1) end
+            local r = cfg.pack(pcall(event.pull, timeout))
             if r[1] then
                 gotName, a1, a2, a3 = r[2], r[3], r[4], r[5]
             else
@@ -150,10 +178,13 @@ function M.run(env, opts)
         end
 
         if gotName == "touch" then
-            if f and f.touch then safeCall(function() f.touch(a1, a2) end) end
+            if f and f.touch then safeCall(function() f.touch(a2, a3) end) end
             dirty = true
         elseif gotName == "key_down" then
             if f and f.key then safeCall(function() f.key(a2, a3) end) end
+            dirty = true
+        elseif gotName == "clipboard" and type(a2) == "string" then
+            if f and f.paste then safeCall(function() f.paste(a2) end) end
             dirty = true
         elseif gotName == "component_added" or gotName == "component_removed" then
             local okE, errE = pcall(b.onEvent, gotName, a1, a2)
@@ -169,10 +200,16 @@ function M.run(env, opts)
         local okTick, errTick = pcall(b.tick, now)
         if not okTick then b.noteTickError("tick 异常: " .. tostring(errTick)) end
 
+        if dirty then lastInput = now end
+        if not gotName and f and f.sampling and f.sampling() then
+            safeCall(function() dirty = f.sampleStep() or dirty end)
+        end
         if f and (dirty or (now - lastRender) >= RENDER_INTERVAL) then
             tryRender()
-            lastRender = now
+            lastRender = currentTime()
             dirty = false
+        elseif not gotName and f and f.idle and now - lastInput >= 1 then
+            safeCall(f.idle)
         end
     end
 
@@ -183,22 +220,12 @@ function M.run(env, opts)
     return {backend = b, frontend = f, reason = stopReason or "unknown", loops = loops}
 end
 
-if not _G.ELEVATOR_NO_AUTORUN then
-    local ok, err = xpcall(function() M.run() end, debug.traceback)
+if autorun then
+    local ok, err = xpcall(function() M.run() end, traceback)
+    package.path = originalPath
     if not ok then
-        pcall(function()
-            local component = require("component")
-            local gpu = component.gpu
-            if not gpu then return end
-            gpu.setActiveBuffer(0)
-            gpu.setBackground(0x000000)
-            gpu.setForeground(0xFF0000)
-            local w, h = gpu.getResolution()
-            w = tonumber(w) or 80
-            h = tonumber(h) or 25
-            gpu.fill(1, 1, w, h, " ")
-            gpu.set(1, 1, "程序崩溃: " .. tostring(err))
-        end)
+        pcall(function() require("component").gpu.setActiveBuffer(0) end)
+        error("[Elevator v2.5.1] " .. tostring(err), 0)
     end
 end
 
