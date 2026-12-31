@@ -119,8 +119,9 @@ function W.modalBox(dc, ctx, width, height, title, opts)
     dc:box(r.x, r.y, r.w, r.h, C.BTN, C.BG)
     dc:fill(r.x, r.y, r.w, 1, " ", fg, C.PANEL)
     W.text(dc, r.x + 2, r.y, r.w - 10, title, fg, C.PANEL)
-    W.text(dc, r.x + r.w - 7, r.y, 5, "[Esc]", C.DIM, C.PANEL)
-    ctx.addHit({x = r.x + r.w - 8, y = r.y, w = 8, h = 1}, "modal.close")
+    local exit = opts and opts.exitAction
+    W.text(dc, r.x + r.w - 7, r.y, 6, exit and "[退出]" or "[Esc]", C.DIM, C.PANEL)
+    ctx.addHit({x = r.x + r.w - 8, y = r.y, w = 8, h = 1}, exit or "modal.close")
     return r
 end
 

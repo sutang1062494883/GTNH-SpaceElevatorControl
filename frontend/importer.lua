@@ -68,7 +68,8 @@ local function submit(app, m)
     local args = {rows = rows, goal = m.goal, strategy = m.mode}
     app:_pushModal({type = "confirm", title = "确认批量导入", accept = "确认添加",
         lines = {"新增 " .. #rows .. " 个生产目标，跳过 " .. (#m.list - #rows) .. " 格。",
-            "每项目标库存  " .. Theme.comma(m.goal), "采矿策略  " .. Mining.modes[m.mode],
+            "每项目标库存  " .. Theme.comma(m.goal) .. "    原矿上限  " .. Theme.shortNum(Mining.DEFAULT_RAW_LIMIT),
+            "采矿策略  " .. Mining.modes[m.mode],
             "已有目标不覆盖。请保留样品至保存完成。"},
         onOk = function()
             if not app:_cmd("target.import", args, true) then return end

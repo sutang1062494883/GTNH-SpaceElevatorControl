@@ -1,5 +1,6 @@
 -- backend/targets.lua
 local cfg = require("config")
+local Mining = require("mining")
 local CONST = cfg.CONST
 
 local defByKey = {}
@@ -193,7 +194,7 @@ local function new(ctx)
             kind = "item", name = name, damage = damage, label = opts.label or name,
             enabled = opts.enabled ~= false, goal = math.floor(goal),
             batch = cfg.encodePara(level, code), droneLevel = level, distance = code,
-            oreKey = opts.oreKey, strategy = opts.strategy, rawLimit = opts.rawLimit or 0,
+            oreKey = opts.oreKey, strategy = opts.strategy, rawLimit = opts.rawLimit or Mining.DEFAULT_RAW_LIMIT,
             sampleLabel = opts.sampleLabel, oreNames = opts.oreNames, explicit = opts.explicit,
         })
     end
@@ -270,7 +271,7 @@ local function new(ctx)
                 if not fluid then
                     t.oreKey, t.strategy = d.oreKey, d.strategy
                     t.sampleLabel, t.oreNames, t.explicit = d.sampleLabel or t.label, d.oreNames, d.explicit == true
-                    t.rawLimit = math.max(0, math.floor(tonumber(d.rawLimit) or 0))
+                    t.rawLimit = math.max(0, math.floor(tonumber(d.rawLimit) or Mining.DEFAULT_RAW_LIMIT))
                     if not valid or d.review or d.distance == nil then
                         t.enabled = false
                         t.review = true

@@ -1,6 +1,7 @@
 local cfg = require("config")
 local data = require("mining_data")
 local Mining = {items = data.items, modes = {speed = "最高产量", energy = "最高能效", supply = "综合补货"}}
+Mining.DEFAULT_RAW_LIMIT = 1000000
 local voltage = {524288, 2097152, 8388608}
 local totals, indices, byOre = {}, {}, {}
 for i, item in ipairs(data.items) do

@@ -28,7 +28,7 @@ end
 
 function M.open(app, target, sample, goal)
     local m = {type = "ore", target = target, mode = target and target.strategy or "speed",
-        goal = tostring(goal or (target and target.goal) or 10000), rawLimit = target and target.rawLimit or 0}
+        goal = tostring(goal or (target and target.goal) or 10000), rawLimit = target and target.rawLimit or Mining.DEFAULT_RAW_LIMIT}
     M.bind(app, m, sample or (target and {name=target.name, damage=target.damage, label=target.label,
         oreNames=target.oreNames, sampleLabel=target.sampleLabel or target.label}))
     if target and not target.review and target.oreKey then
@@ -137,7 +137,7 @@ function M.render(dc, ctx, m)
     if (ctx.snap.time or 0) - (m.checked or 0) >= 10 then M.refresh(m, ctx.snap) end
     local title = "采矿目录  /  " .. #m.list .. " 种产物"
     if m.monitor then title = (m.candidates and "匹配矿石" or "手动指定矿石") .. "  /  " .. m.monitor.label end
-    local r = W.modalBox(dc, ctx, 140, 42, title)
+    local r = W.modalBox(dc, ctx, 140, 42, title, {exitAction = "modal.close"})
     local x, y, w, h = r.x + 2, r.y + 2, r.w - 4, r.h - 3
     if w >= 110 and h >= 33 then
         local split = math.floor(w * 0.6)

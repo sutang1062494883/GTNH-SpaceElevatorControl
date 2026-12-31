@@ -214,7 +214,7 @@ function Backend.new(env)
             end
             return ok
         end
-        appendLog("[系统] 太空电梯总控 v2.6 启动")
+        appendLog("[系统] 太空电梯总控 v2.6.1 启动")
 
         step("config.load", function()
             local saved = persistence.loadConfig()
@@ -485,7 +485,7 @@ function Backend.new(env)
         for i, line in ipairs(state.logs) do logsCopy[i] = line end
 
         return {
-            version = "2.6",
+            version = "2.6.1",
             time = now,
             running = state.running and true or false,
             devices = devicesSnap, ports = ports.snapshot(), itemNetwork = stock.status(),
@@ -616,7 +616,7 @@ function Backend.new(env)
         local item = {name = args.itemName, damage = args.damage, label = args.label,
             oreNames = args.oreNames, sampleLabel = args.sampleLabel}
         local opts, why = Binding.options(item, args.oreKey, args.strategy, tonumber(args.goal),
-            tonumber(args.rawLimit or 0), args.batch, args.explicit, settings, drones, targets.list())
+            tonumber(args.rawLimit or Mining.DEFAULT_RAW_LIMIT), args.batch, args.explicit, settings, drones, targets.list())
         if not opts then return false, why end
         local name, label, goal = item.name, opts.label, opts.goal
         local previous = targets.serialize()
@@ -656,7 +656,7 @@ function Backend.new(env)
             local key = "I:" .. sample.name .. ":" .. sample.damage
             if seen[key] or targets.get(key) then return false, "已有或重复：" .. sample.label end
             seen[key] = true
-            local opts, reason = Binding.options(sample, row.oreKey, args.strategy, tonumber(args.goal), 0,
+            local opts, reason = Binding.options(sample, row.oreKey, args.strategy, tonumber(args.goal), Mining.DEFAULT_RAW_LIMIT,
                 row.batch, false, settings, drones, targets.list())
             if not opts then return false, sample.label .. "：" .. reason end
             staged[i] = {name = sample.name, opts = opts}

@@ -11,7 +11,6 @@ local function inspect(app, m, item)
     local raw = app.backend.previewItem(m.raw)
     m.rawCount, m.rawError = raw.count, raw.error
     m.item = item and app.backend.previewItem(item) or raw
-    m.mode = item and "sample" or "raw"
 end
 
 function M.open(app, picker)
@@ -51,14 +50,16 @@ local function manual(app, m)
     end)
 end
 
+local function exit(app, m)
+    app:_popModal()
+    local modals = app.state.modals
+    if modals[#modals] == m.picker then app:_popModal() end
+end
+
 function M.action(app, action, pushNumpad)
     local m = app.state.modals[#app.state.modals]
     if not m or m.type ~= "monitor" then return false end
-    if action == "monitor.raw" then
-        local p = m.picker
-        p.monitor, p.candidates, p.matchReason, p.explicit = nil, nil, nil, true
-        p.list, p.query, p.page = Mining.search(""), "", nil
-        inspect(app, m)
+    if action == "monitor.exit" then exit(app, m)
     elseif action == "monitor.sample" then
         require("frontend/samples").open(app, function(item) changeItem(app, m, item) end)
     elseif action == "monitor.manual" then manual(app, m)
@@ -68,9 +69,7 @@ function M.action(app, action, pushNumpad)
             if m.picker.monitor then m.picker.monitor.label = m.item.label end
         end)
     elseif action == "monitor.check" then
-        local old, mode = m.item, m.mode
-        inspect(app, m, old)
-        m.mode = mode
+        inspect(app, m, m.item)
     elseif action == "monitor.goal" or action == "monitor.limit" then
         local limit = action == "monitor.limit"
         local key = limit and "rawLimit" or "goal"
@@ -100,15 +99,14 @@ function M.save(app, m)
     if not app:_cmd("target.mine", args, true) then return false end
     local newKey = "I:" .. item.name .. ":" .. math.floor(item.damage)
     if key and app.state.chartKey == key then app.state.chartKey = newKey end
-    app:_popModal()
-    app:_popModal()
+    exit(app, m)
     app:_toast("已保存：" .. m.raw.label .. " → " .. item.label .. (m.target and not m.target.enabled and "  请确认后启用" or ""), "ok")
     return newKey
 end
 
 function M.render(dc, ctx, m)
     local p, item = m.picker, m.item
-    local r = W.modalBox(dc, ctx, 104, 39, "采矿目标  /  确认绑定")
+    local r = W.modalBox(dc, ctx, 104, 39, "采矿目标  /  确认绑定", {exitAction = "monitor.exit"})
     local large, compact = r.h >= 35, r.h < 21
     local x, y, w = r.x + 2, r.y + 1, r.w - 4
     local bh = large and 3 or compact and 1 or 2
@@ -129,7 +127,7 @@ function M.render(dc, ctx, m)
     if not compact then row(item.name .. ":" .. math.floor(item.damage), C.DIM) end
     row(item.error and "ME 不可读：" .. item.error or ("ME 库存  " .. Theme.comma(item.count) .. "    /    " .. item.source), item.error and C.RED or C.GREEN)
     if large then y = y + 1 end
-    group({{"直接监控原矿", "monitor.raw", {selected = m.mode == "raw"}}, {"读取样品", "monitor.sample", {selected = m.mode == "sample"}}, {"手动输入", "monitor.manual"}})
+    group({{"读取样品", "monitor.sample"}, {"手动输入", "monitor.manual"}})
     group({{"修改名称", "monitor.label"}, {"刷新 ME 库存", "monitor.check"}})
     row("开采  " .. m.raw.label, C.PURPLE)
     if not compact then
@@ -154,10 +152,11 @@ function M.render(dc, ctx, m)
     local bottom = r.y + r.h - bh - 1
     if y < bottom then
         if m.target and m.target.review then row("保存后请点击启用目标，确认后再参与调度。", C.YELLOW)
-        else row("样品可取回。原矿上限填 0 关闭。", C.DIM) end
+        else row("样品可取回。原矿达上限暂停，填 0 关闭上限。", C.DIM) end
     end
     y = bottom
-    group({{"< 返回选矿", "modal.close"}, {m.target and "保存修改" or "确认添加", "monitor.save", {primary = true, disabled = not plan}}})
+    group({{"退出", "monitor.exit"}, {"< 返回选矿", "modal.close"},
+        {m.target and "保存修改" or "确认添加", "monitor.save", {primary = true, disabled = not plan}}})
 end
 
 return M

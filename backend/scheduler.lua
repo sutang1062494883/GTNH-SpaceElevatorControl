@@ -68,12 +68,17 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
             local amount, reason = stock.get(t)
             t.cur, t.stockError = amount or 0, reason
             t.rawCur, t.limitError, t.capped = nil, nil, false
-            if t.kind == "item" and (t.rawLimit or 0) > 0 then
+            if t.kind == "item" then
                 local ore = Mining.items[Mining.index(t.oreKey)]
+                local limited = (t.rawLimit or 0) > 0
                 if ore then
-                    t.rawCur, t.limitError = stock.getItem(ore[2], ore[3])
-                    t.capped = t.rawCur ~= nil and t.rawCur >= t.rawLimit
-                else
+                    local raw, err = stock.getItem(ore[2], ore[3])
+                    t.rawCur = raw
+                    if limited then
+                        t.limitError = err
+                        t.capped = raw ~= nil and raw >= t.rawLimit
+                    end
+                elseif limited then
                     t.limitError = "请先绑定采矿产物"
                 end
             end

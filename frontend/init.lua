@@ -23,7 +23,7 @@ local function chrome(dc, ctx)
     local left = compact and 2 or 6
     W.text(dc, left, y, 22, "太空电梯总控", C.BRIGHT, C.PANEL)
     if not tiny then
-        W.text(dc, left + 15, y, 18, "v2.6", C.DIM, C.PANEL)
+        W.text(dc, left + 15, y, 18, "v2.6.1", C.DIM, C.PANEL)
         W.text(dc, L.estop.x - 16, y, 13, Theme.fmtTime(snap.time), C.TEXT, C.PANEL, "right")
     end
     local status = snap.running and "调度运行中" or "调度已停止"
@@ -76,7 +76,7 @@ local function diagnostics(dc, layout, state)
     local count = cache.hits + cache.misses
     local names = {}
     for i, slot in ipairs(cache.slots) do names[i] = slot.id .. ":" .. (slot.key or "-") end
-    line("v2.6  渲染诊断     F3 / P / Esc  关闭", C.CYAN)
+    line("v2.6.1  渲染诊断     F3 / P / Esc  关闭", C.CYAN)
     line(string.format("%dx%d   %d bit   %s   写入页 %s", dc.w, dc.h, dc.depth,
         #cache.slots > 0 and "VRAM" or "直写", stats.buffer or "-"))
     line(string.format("显存  %s / %s 格    已分配 %d 页", cache.total and cache.free and cache.total - cache.free or "-", cache.total or "-", #cache.slots))

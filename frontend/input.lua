@@ -747,8 +747,7 @@ local function handleModalKey(app, m, s, code)
         elseif code == 28 then app:_cmd("ports.inspect", {}, true) end
         return true
     elseif m.type == "monitor" then
-        if code == 1 then app:_popModal()
-        elseif code == 28 then actions["monitor.save"](app) end
+        if code == 28 then actions["monitor.save"](app) end
         return true
     elseif m.type == "textpad" then
         if code == 1 then app:_popModal()
@@ -773,8 +772,7 @@ local function handleModalKey(app, m, s, code)
         elseif code == 28 and m.type == "params" then actions["params.save"](app) end
         return true
     elseif m.type == "ore" then
-        if code == 1 then app:_popModal()
-        elseif code == 28 and m.id then
+        if code == 28 and m.id then
             if m.details or not app.L.compact then actions["ore.apply"](app) else actions["ore.select"](app, m.id) end
         elseif code == 14 then Ore.filter(app, m, backspaceText(m.query))
         elseif s then Input.paste(app, s) end
