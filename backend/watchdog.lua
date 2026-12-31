@@ -200,12 +200,14 @@ local function new(devices, alerts, log)
         node.stopping, node.start = true, now
     end
 
-    function self.poll(side, list, target, now, restart)
+    function self.poll(side, list, target, now, restart, supply)
         local watch = side.watch
         local faults, active, healthy, allowed, pendingStop = {}, 0, 0, false, false
         local proven = false
+        for _, rec in ipairs(list) do observe(rec, now) end
+        local feeding = supply and supply.observe(target, list, watch)
         for _, rec in ipairs(list) do
-            local f = observe(rec, now)
+            local f = rec.feedback
             if f.active then active = active + 1 end
             if f.allowed then allowed = true end
             if side.stopWatch then
@@ -224,6 +226,10 @@ local function new(devices, alerts, log)
                         node.stopping = nil
                         faults[#faults+1] = {rec=rec, node=node, code="STOP_TIMEOUT", reason="重试前停机超时"}
                     end
+                elseif feeding and f.allowed == true and f.active == false then
+                    f.status = feeding
+                    node.idleSince = node.idleSince or now
+                    node.progressAt, node.probeAt, node.stalled = nil, nil, nil
                 else
                     local code, reason = check(node, f, now)
                     if code then
@@ -281,7 +287,7 @@ local function new(devices, alerts, log)
                         fault.node.retries, "等待其他设备反馈")
                 end
             end
-        elseif target.failedSince and not target.escalated and now - target.failedSince >= 60 and active == 0 then
+        elseif not feeding and target.failedSince and not target.escalated and now - target.failedSince >= 60 and active == 0 then
             for _, rec in ipairs(list) do
                 if rec.feedback.active == false then
                     raise(rec, target, "START_TIMEOUT", "error", "持续未运行", now - target.failedSince,

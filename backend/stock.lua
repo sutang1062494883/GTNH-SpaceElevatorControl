@@ -1,143 +1,267 @@
 -- backend/stock.lua
--- 库存读取：流体走 fluid_interface（无则回退 me_interface），物品优先 me_interface，再尝试 fluid_interface。
--- TTL 缓存 + 批量预取（getFluidsInNetwork 一次覆盖全部流体）。
-local unpack = table.unpack or unpack
+-- 主网按物品、流体分别选址并缓存；耗材仅查询显式绑定的子网。
 local cfg = require("config")
+local kinds = {"me", "fluid_if"}
+local roles = {"item", "fluid", "supply"}
+local roleName = {item = "主网物品", fluid = "主网流体", supply = "耗材子网"}
+
+local function callable(fn)
+    if type(fn) == "function" then return true end
+    if type(fn) ~= "table" then return false end
+    local mt = getmetatable(fn)
+    return mt ~= nil and (type(mt) ~= "table" or type(mt.__call) == "function")
+end
+
+local function supports(rec, role)
+    local proxy = rec.proxy
+    if not proxy then return false end
+    if role == "fluid" then
+        return callable(proxy.getFluidsInNetwork) or callable(proxy.getFluidInNetwork)
+    end
+    return callable(proxy.getItemsInNetwork)
+end
+
+local function present(rec)
+    return not rec.gone and not rec.removed and rec.proxy ~= nil
+end
+
+local function online(rec)
+    return present(rec) and (rec.state == nil or rec.state == "online")
+end
+
+local function resolve(devices, role, address)
+    local selected
+    for _, kind in ipairs(kinds) do
+        for _, rec in ipairs(devices.kindList(kind)) do
+            if address then
+                if rec.address == address then
+                    if not present(rec) then return nil, roleName[role] .. "接口离线：" .. address end
+                    if not supports(rec, role) then return nil, "接口不支持" .. roleName[role] .. "查询：" .. address end
+                    return rec
+                end
+            elseif present(rec) and supports(rec, role) then
+                -- 退避中的接口仍属候选，避免一次调用异常导致自动切网。
+                if selected then return nil, "检测到多个可用接口，请绑定" .. roleName[role] .. "接口" end
+                selected = rec
+            end
+        end
+    end
+    if address then return nil, roleName[role] .. "接口离线：" .. address end
+    if selected then return selected end
+    return nil, "未检测到支持" .. roleName[role] .. "查询的接口"
+end
+
+local function query(devices, rec, method, ...)
+    local ok, result, err = devices.safe(rec, method, ...)
+    if not ok or err then return nil, "ME 查询失败：" .. tostring(err or result or "接口无响应") end
+    if type(result) == "table" then return result end
+    if result == nil and method == "getFluidInNetwork" then return nil end
+    return nil, "ME 查询返回异常：" .. tostring(result or "无数据")
+end
+
+local function quantity(value)
+    local n = tonumber(value)
+    if n and n == n and math.abs(n) < math.huge then return math.max(0, math.floor(n)) end
+end
+
+local function readItem(devices, rec, name, damage)
+    local items, err = query(devices, rec, "getItemsInNetwork", {name = name, damage = damage})
+    if err then return nil, err end
+    local total = 0
+    for key, entry in pairs(items) do
+        if type(entry) ~= "table" or not entry.name then
+            if not (key == "n" and type(entry) == "number") then return nil, "ME 物品列表异常" end
+        elseif entry.name == name and (tonumber(entry.damage) or 0) == damage then
+            local size = quantity(entry.size)
+            if not size then return nil, "ME 物品数量异常" end
+            total = total + size
+        end
+    end
+    return total, nil, rec.kind == "me" and "ME 接口" or "流体接口"
+end
 
 local function new(env, ctx, devices, alerts, log)
     local CONFIG = cfg.CONFIG
     local self = {}
-
-    local fluidSnap = nil        -- cleanName -> 数量（最近一次批量预取）
-    local fluidSnapTime = nil
-    local fluidQuery = {}        -- cleanName -> {v, t}（单流体查询缓存）
-    local itemCache = {}         -- name:damage -> {v, t}
-    local fluidFail = false
+    local routes = {}
+    local itemAddress, fluidAddress
+    local fluidSnap, fluidSnapTime
+    local fluidQuery = {}
+    local itemCache = {}
+    local fluidFail, fluidFailTime
     local itemStatus = {known = false}
     local warnedNoIf = false
 
     local function now() return tonumber(ctx.now) or 0 end
     local function writeLog(msg) if log then log(msg) end end
 
-    -- 依次尝试多个接口种类（如 fluid_if → me）
-    local function callAE(method, kinds, ...)
-        local tried = false
-        local lastErr = nil
+    function self.interfaces()
+        local out = {}
         for _, kind in ipairs(kinds) do
-            if #devices.kindList(kind) > 0 then
-                tried = true
-                local res = cfg.pack(devices.callKind(kind, method, ...))
-                if res[1] and (type(res[2]) == "table" or (method == "getFluidInNetwork" and res[2] == nil and not res[3])) then
-                    return unpack(res, 1, res.n)
-                end
-                lastErr = res[3] or res[2] or "流体查询无返回值"
+            for _, rec in ipairs(devices.kindList(kind)) do
+                out[#out + 1] = {
+                    address = rec.address, kind = kind,
+                    label = rec.label or (kind == "me" and "ME 接口" or "流体接口"),
+                    online = online(rec), item = supports(rec, "item"), fluid = supports(rec, "fluid"),
+                }
             end
         end
-        if not tried then return false, "无可用接口(" .. table.concat(kinds, "/") .. ") (disconnected)" end
-        return false, lastErr or "unknown"
+        table.sort(out, function(a, b) return a.address < b.address end)
+        return out
     end
 
-    function self.prefetchFluids()
-        local bulk, single = false, false
-        for _, kind in ipairs({"fluid_if", "me"}) do
-            for _, rec in ipairs(devices.kindList(kind)) do
-                if not rec.gone and rec.proxy then
-                    bulk = bulk or rec.proxy.getFluidsInNetwork
-                    single = single or rec.proxy.getFluidInNetwork
+    function self.routes() return cfg.clone(routes) end
+
+    function self.configure(values, loading)
+        if values == nil and loading == true then values = {} end
+        if type(values) ~= "table" then return false, "库存路由必须为表" end
+        local nextRoutes = {}
+        for role, value in pairs(values) do
+            if not roleName[role] then return false, "未知库存路由：" .. tostring(role) end
+            if value ~= false then
+                if type(value) ~= "string" then return false, roleName[role] .. "接口地址无效" end
+                local address = value:match("^%s*(.-)%s*$")
+                if address ~= "" then nextRoutes[role] = address end
+            end
+        end
+        if nextRoutes.supply then
+            if not nextRoutes.item or not nextRoutes.fluid then
+                return false, "启用耗材子网前请明确绑定主网物品和流体接口"
+            end
+            if nextRoutes.supply == nextRoutes.item or nextRoutes.supply == nextRoutes.fluid then
+                return false, "耗材子网接口不能与主网物品或流体接口同址"
+            end
+        end
+        if loading ~= true then
+            for _, role in ipairs(roles) do
+                local address = nextRoutes[role]
+                if address then
+                    local rec, err = resolve(devices, role, address)
+                    if not rec then return false, err end
+                    if not online(rec) then return false, roleName[role] .. "接口离线：" .. address end
                 end
             end
         end
-        if single and not bulk then
-            fluidSnap, fluidFail = nil, false
-            return true
-        end
-        local ok, list = callAE("getFluidsInNetwork", {"fluid_if", "me"})
-        if not ok then
-            if not fluidFail then
-                fluidFail = tostring(list)
-                alerts.raise("STOCK_FLUID", "warn", "流体库存读取失败: " .. tostring(list), "stock:fluid")
-                writeLog("[警告] 流体库存读取失败: " .. tostring(list))
-            end
-            return false
-        end
-        fluidFail = false
-        local map = {}
-        if type(list) == "table" then
-            for _, f in ipairs(list) do
-                if type(f) == "table" and f.name then
-                    local clean = cfg.normFluid(f.name)
-                    map[clean] = math.max(0, tonumber(f.size or f.amount or 0) or 0)
-                end
-            end
-        end
-        fluidSnap = map
-        fluidSnapTime = now()
-        fluidQuery = {}
+        routes = nextRoutes
+        self.invalidate()
         return true
     end
 
-    function self.getFluid(name)
-        local clean, raw = cfg.normFluid(name)
-        local t = now()
-        if fluidFail then return nil, fluidFail end
-        if fluidSnap and t - fluidSnapTime < CONFIG.STOCK_TTL then
-            return fluidSnap[clean] or 0
-        end
-        local cached = fluidQuery[clean]
-        if cached and t - cached.t < CONFIG.STOCK_TTL then return cached.v end
-        local ok, detail = callAE("getFluidInNetwork", {"fluid_if", "me"}, raw)
-        -- 名称带/不带 modid 前缀的设备端匹配可能不同：未命中时用归一化名再查一次
-        if ok and detail == nil and raw ~= clean then
-            ok, detail = callAE("getFluidInNetwork", {"fluid_if", "me"}, clean)
-        end
-        if ok then
-            local v = 0
-            if type(detail) == "table" then
-                v = math.max(0, tonumber(detail.size or detail.amount or 0) or 0)
-            end
-            fluidQuery[clean] = {v = v, t = t}
-            return v
-        end
-        return nil, tostring(detail or "流体查询失败")
+    function self.getSupply(name, damage)
+        if not routes.supply then return nil, "耗材子网未启用" end
+        if type(name) ~= "string" or name == "" then return nil, "耗材名称无效" end
+        local rec, err = resolve(devices, "supply", routes.supply)
+        if not rec then return nil, err end
+        local count, reason = readItem(devices, rec, name, math.floor(tonumber(damage) or 0))
+        return count, reason
     end
 
-    local function readItem(name, damage)
-        local filter = {name = name, damage = damage}
-        local reason = "未连接 ME 或流体接口"
-        for _, kind in ipairs({"me", "fluid_if"}) do
-            for _, rec in ipairs(devices.kindList(kind)) do
-                if not rec.gone then
-                    local ok, items, err = devices.safe(rec, "getItemsInNetwork", filter)
-                    if ok and type(items) == "table" then
-                        local total = 0
-                        for _, entry in pairs(items) do
-                            if type(entry) == "table" and entry.name == name and (tonumber(entry.damage) or 0) == damage then
-                                total = total + math.max(0, tonumber(entry.size) or 0)
-                            end
-                        end
-                        return total, nil, kind == "me" and "ME 接口" or "流体接口"
-                    end
-                    reason = tostring(err or items or "物品查询无返回值")
-                end
+    local function clearFluids()
+        fluidSnap, fluidSnapTime, fluidQuery = nil, nil, {}
+    end
+
+    local function fluidInterface()
+        local rec, err = resolve(devices, "fluid", routes.fluid)
+        local address = rec and rec.address
+        if fluidAddress ~= address then
+            clearFluids()
+            fluidAddress, fluidFail = address, false
+        end
+        return rec, err
+    end
+
+    local function failFluids(reason)
+        clearFluids()
+        if not fluidFail then
+            alerts.raise("STOCK_FLUID", "warn", "流体库存读取失败: " .. reason, "stock:fluid")
+            writeLog("[警告] 流体库存读取失败: " .. reason)
+        end
+        fluidFail, fluidFailTime = reason, now()
+        return false, reason
+    end
+
+    local function prefetchFluids(rec)
+        if not callable(rec.proxy.getFluidsInNetwork) then
+            fluidSnap, fluidFail = nil, false
+            return true
+        end
+        local list, err = query(devices, rec, "getFluidsInNetwork")
+        if err then return failFluids(err) end
+        local map = {}
+        for key, f in pairs(list) do
+            if type(f) ~= "table" or not f.name then
+                if not (key == "n" and type(f) == "number") then return failFluids("ME 流体列表异常") end
+            else
+                local amount = quantity(f.size or f.amount)
+                if not amount then return failFluids("ME 流体数量异常") end
+                map[cfg.normFluid(f.name)] = amount
             end
         end
-        return nil, reason
+        fluidSnap, fluidSnapTime, fluidQuery = map, now(), {}
+        fluidFail = false
+        return true
+    end
+
+    function self.prefetchFluids()
+        local rec, err = fluidInterface()
+        if not rec then return failFluids(err) end
+        return prefetchFluids(rec)
+    end
+
+    function self.getFluid(name)
+        local rec, err = fluidInterface()
+        if not rec then return nil, err end
+        local clean, raw = cfg.normFluid(name)
+        local t = now()
+        if fluidFail then
+            if fluidFailTime == t then return nil, fluidFail end
+            local ok, reason = prefetchFluids(rec)
+            if not ok then return nil, reason end
+        end
+        if online(rec) then
+            if fluidSnap and t - fluidSnapTime < CONFIG.STOCK_TTL then return fluidSnap[clean] or 0 end
+            local cached = fluidQuery[clean]
+            if cached and t - cached.t < CONFIG.STOCK_TTL then return cached.v end
+        end
+        if not callable(rec.proxy.getFluidInNetwork) then
+            local ok, reason = prefetchFluids(rec)
+            if not ok then return nil, reason end
+            return fluidSnap[clean] or 0
+        end
+        local detail, reason = query(devices, rec, "getFluidInNetwork", raw)
+        if not detail and not reason and raw ~= clean then
+            detail, reason = query(devices, rec, "getFluidInNetwork", clean)
+        end
+        if reason then return nil, reason end
+        local v = 0
+        if detail then
+            v = quantity(detail.size or detail.amount)
+            if not v then return nil, "ME 流体数量异常" end
+        end
+        fluidQuery[clean] = {v = v, t = t}
+        return v
     end
 
     function self.getItem(name, damage, refresh)
+        local rec, err = resolve(devices, "item", routes.item)
+        local address = rec and rec.address
+        if itemAddress ~= address then
+            itemAddress, itemCache = address, {}
+        end
         damage = math.floor(tonumber(damage) or 0)
         local key = name .. ":" .. damage
         local t, cached = now(), itemCache[key]
-        if not refresh and cached and t - cached.t < (cached.err and 5 or CONFIG.STOCK_TTL) then
+        if rec and online(rec) and not refresh and cached and t - cached.t < (cached.err and 5 or CONFIG.STOCK_TTL) then
             return cached.v, cached.err, cached.source
         end
-        local v, err, source = readItem(name, damage)
+        local v, source
+        if rec then v, err, source = readItem(devices, rec, name, damage) end
         if err and not itemStatus.err then
             alerts.raise("STOCK_ITEM", "warn", "物品库存读取失败: " .. err, "stock:item")
             writeLog("[警告] ME 物品库存不可读：" .. err)
         end
         itemStatus = {known = true, err = err, source = source, time = t}
-        itemCache[key] = {t = t, v = v, err = err, source = source}
+        if rec then itemCache[key] = {t = t, v = v, err = err, source = source} end
         return v, err, source
     end
 
@@ -153,23 +277,24 @@ local function new(env, ctx, devices, alerts, log)
     function self.prefetch(nowArg)
         if nowArg then ctx.now = nowArg end
         if #devices.kindList("fluid_if") + #devices.kindList("me") == 0 then
-            fluidFail = "无可用库存接口"
+            clearFluids()
+            fluidAddress = nil
+            fluidFail, fluidFailTime = "无可用库存接口", now()
             if not warnedNoIf then
                 warnedNoIf = true
                 alerts.raise("STOCK_NO_IF", "warn", "未检测到 ME/流体接口，库存不可读", "stock:noif")
                 writeLog("[警告] 未检测到 ME/流体接口，库存不可读")
             end
-            return false
+            return false, fluidFail
         end
         warnedNoIf = false
         return self.prefetchFluids()
     end
 
     function self.invalidate()
+        itemAddress, fluidAddress = nil, nil
         fluidFail = false
-        fluidSnap = nil
-        fluidSnapTime = nil
-        fluidQuery = {}
+        clearFluids()
         itemCache = {}
         itemStatus = {known = false}
     end

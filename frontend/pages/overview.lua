@@ -24,6 +24,8 @@ local function channel(dc, ctx, r, kind, current)
         end
         if standby then name, status, fg = standby.label, "待机", C.CYAN end
     end
+    local feeding = item and a and current[a.key] and current[a.key].supplyState
+    if feeding and not sw and not side.machineActive then status, fg = feeding, C.YELLOW end
     local label = item and "轨道矿机" or "轨道泵"
     if ctx.L.compact then
         dc:fill(r.x, r.y, r.w, r.h, " ", C.TEXT, C.PANEL)
@@ -42,6 +44,8 @@ local function channel(dc, ctx, r, kind, current)
     end
     if sw then
         info = (sw.phase == "drone" and "更换无人机" or "等待停机") .. "  " .. math.max(0, math.ceil(sw.deadline - ctx.snap.time)) .. " 秒"
+    elseif feeding then
+        info = (ctx.snap.supply.status or feeding) .. " " .. Theme.fmtTime(current[a.key].supplyElapsed)
     elseif a then
         info = item and ("无人机 T" .. a.droneLevel .. "   /   距离 " .. a.distance) or ("星球 " .. a.planet .. "   /   气体 " .. a.gas)
     end
@@ -128,6 +132,8 @@ local function inventory(dc, ctx, r, list, done, producing)
         local status, fg = "状态", C.DIM
         if t then
             if t.suspendedUntil then status, fg = "挂起", C.YELLOW
+            elseif t.supplyState and not producing[t.key] then
+                status, fg = t.supplyState == "等待补料" and "等补料" or t.supplyState == "耗材未知" and "未知" or "补料中", C.YELLOW
             elseif (t.retries or 0) > 0 then status, fg = "重试中", C.YELLOW
             elseif t.stockError or t.limitError then status, fg = "ME异常", C.RED
             elseif t.waiting then status, fg = "待机", C.CYAN

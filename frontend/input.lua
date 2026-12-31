@@ -628,6 +628,7 @@ function Input.runAction(app, action, data, hit)
     if action == "drone.refresh" then return app:_cmd("ports.inspect", {}, true) end
     if action:sub(1, 7) == "import." then return require("frontend/importer").handle(app, action, data) end
     if action:sub(1, 8) == "samples." and not actions[action] then return Samples.handle(app, action, data) end
+    if action:sub(1, 7) == "supply." then return require("frontend/supply").action(app, action, data, pushNumpad) end
     if action:sub(1, 6) == "ports." then return require("frontend/ports").handle(app, action, data) end
     if action == "monitor.strategy" then
         local picker = topModal(app.state).picker

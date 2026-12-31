@@ -246,6 +246,7 @@ function Theme.targetCode(t)
     if t.suspendedUntil then return "[!]", "挂起", Theme.C.YELLOW end
     if t.review then return "[!]", "待核对", Theme.C.YELLOW end
     if t.enabled and (t.stockError or t.limitError) then return "[!]", "ME异常", Theme.C.RED end
+    if t.supplyState then return "[~]", t.supplyState, Theme.C.YELLOW end
     if t.waiting then return "[=]", "待机", Theme.C.CYAN end
     if t.holding and t.satisfied then return "[+]", "达标", Theme.C.GREEN end
     if t.enabled and t.capped then return "[=]", "原矿满", Theme.C.YELLOW end

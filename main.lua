@@ -1,10 +1,10 @@
 -- main.lua
--- 太空电梯总控 v2.5.1：输入和后端调度优先，空闲时分批预绘制。
+-- 太空电梯总控 v2.6：输入和后端调度优先，空闲时分批预绘制。
 -- 每个事件 handler 独立 xpcall；异常计数 + 告警后循环继续；interrupted 时保存并退出。
 local autorun = not _G.ELEVATOR_NO_AUTORUN
 local traceback = debug and debug.traceback or tostring
 local function progress(stage)
-    if autorun then pcall(print, "[Elevator v2.5.1] " .. stage) end
+    if autorun then pcall(print, "[Elevator v2.6] " .. stage) end
 end
 
 progress("main.lua")
@@ -225,7 +225,7 @@ if autorun then
     package.path = originalPath
     if not ok then
         pcall(function() require("component").gpu.setActiveBuffer(0) end)
-        error("[Elevator v2.5.1] " .. tostring(err), 0)
+        error("[Elevator v2.6] " .. tostring(err), 0)
     end
 end
 

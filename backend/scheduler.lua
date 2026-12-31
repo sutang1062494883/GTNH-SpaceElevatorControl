@@ -17,6 +17,9 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
     local forceStep = false
     local topology, stateDirty
     local monitor = Watchdog.new(devices, alerts, log)
+    local supply = require("backend/consumables").new(ctx, stock, devices, alerts, log)
+    self.supply = supply
+    function self.supplySnapshot() return supply.snapshot(item.active or item.switching) end
 
     local function writeLog(msg) if log then log(msg) end end
 
@@ -105,6 +108,7 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
     end
 
     local function retry(side, target, reason, rec, code, since)
+        if side == item then supply.forget() end
         monitor.failed(side, target, ctx.now, reason, rec, code, since)
         if target.suspendedUntil then stateDirty = true end
         local ok, err = setWork(side, false)
@@ -305,6 +309,7 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
     end
 
     local function stopMiners()
+        supply.forget()
         local ok, err = setWork(item, false)
         item.active, item.switching = nil, nil
         item.retryStop = not ok
@@ -379,15 +384,27 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
     end
 
     local rejected = setmetatable({}, {__mode = "k"})
-    local function lowestItem(settings)
-        local best, plan
+    local function lowestItem(settings, miners)
+        local best, plan, original, originalPlan
+        local tracked = item.active or item.switching
+        if tracked and not effective(targets.get(tracked.key)) then
+            supply.forget()
+            tracked = nil
+        end
         for _, target in ipairs(targets.list()) do
             if target.kind == "item" and target.enabled and type(target.goal) == "number" and target.goal > 0
                 and effective(target) then
                 local ok, result = miningPlan(target, settings)
                 if ok then
                     rejected[target] = nil
-                    if target.ratio and prefer(target, best) then best, plan = target, result end
+                    if supply.waiting(target.key) then
+                        original, originalPlan = target, result
+                    elseif target.ratio and prefer(target, best) and supply.allow(target, tracked) then
+                        local available = item.droneKnown and (item.usableDrones[result.drone] or 0) > 0
+                        if available or not supply.due() then
+                            best, plan = target, result
+                        end
+                    end
                 elseif rejected[target] ~= result then
                     rejected[target] = result
                     local msg = "跳过采矿目标 " .. tostring(target.label) .. "：" .. result
@@ -396,7 +413,7 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
                 end
             end
         end
-        return best, plan
+        return supply.choose(best, plan, original, originalPlan, miners)
     end
 
     local function unchanged(tracked, target)
@@ -415,10 +432,11 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
 
     local function tickMiners(t, miners, transposers, changed)
         if #miners == 0 then
+            supply.forget()
             item.switching, item.active, item.workAllowed, item.watch = nil, nil, false, nil
             return
         end
-        local target, plan = lowestItem(miningSettings(miners))
+        local target, plan = lowestItem(miningSettings(miners), miners)
         if not target then
             if changed or item.active or item.switching or item.workAllowed or item.retryStop then stopMiners() end
             return
@@ -521,7 +539,7 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
             end
             local fault, since = monitor.poll(side, liveDevices(side.kind), target, ctx.now, function(rec, allowed)
                 return restartOne(side, target, rec, allowed)
-            end)
+            end, side == item and supply or nil)
             if fault then retry(side, target, fault.reason, fault.rec, fault.code, since) end
         end
     end
@@ -555,6 +573,7 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
             tickFluid(t)
             fluid.checkStop = false
         end
+        if supply.update(targets) or supply.due() then item.wake = true end
         local tracked = item.active or item.switching
         if tracked then
             local target = targets.get(tracked.key)
@@ -601,6 +620,7 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
 
     function self.stop()
         running = false
+        supply.reset()
         fluid.retryStop = not setWork(fluid, false)
         fluid.active, fluid.switching = nil, nil
         stopMiners()

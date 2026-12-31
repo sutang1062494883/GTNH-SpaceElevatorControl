@@ -9,6 +9,7 @@ local TYPE_SPECS = {
     {ctype = "gt_machine"},
     {ctype = "transposer", kind = "transposer"},
     {ctype = "me_interface", kind = "me"},
+    {ctype = "me_dual_interface", kind = "me"},
     {ctype = "fluid_interface", kind = "fluid_if"},
     {ctype = "screen", kind = "screen"},
 }

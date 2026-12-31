@@ -120,7 +120,7 @@ function Backend.new(env)
     local function collectConfig()
         return {
             targets = targets.serialize(),
-            ports = ports.serialize(),
+            ports = ports.serialize(), routes = stock.routes(),
             paramMap = gtapi.overrides(),
             tunables = collectTunables(),
             wizardDone = state.wizardDone and true or false,
@@ -214,11 +214,13 @@ function Backend.new(env)
             end
             return ok
         end
-        appendLog("[系统] 太空电梯总控 v2.5.1 启动")
+        appendLog("[系统] 太空电梯总控 v2.6 启动")
 
         step("config.load", function()
             local saved = persistence.loadConfig()
             ports.load(saved and saved.ports)
+            local ok, why = stock.configure(saved and saved.routes, true)
+            if not ok then alerts.raise("ROUTES", "error", "网络绑定无效：" .. why, "routes") end
             local migrated = targets.load(saved and saved.targets)
             local review = 0
             for _, t in ipairs(targets.list()) do if t.review then review = review + 1 end end
@@ -332,7 +334,9 @@ function Backend.new(env)
                     if rec.kind == "pump" or rec.kind == "miner" then gtapi.discover(rec) end
                 end
                 if #res.added > 0 or #res.removed > 0 then
-                    timers.drones = -math.huge
+                    timers.drones, timers.stock = -math.huge, -math.huge
+                    stock.invalidate()
+                    scheduler.supply.invalidate()
                 end
             end
         end)
@@ -410,6 +414,7 @@ function Backend.new(env)
                 if t.distance then distance = t.distance end
             end
             local ratio = t.ratio
+            local feed, elapsed = scheduler.supply.state(t)
             out[#out + 1] = {
                 key = t.key,
                 kind = t.kind,
@@ -431,7 +436,7 @@ function Backend.new(env)
                 planError = t.planError, rate = t.rate, review = t.review, name = t.name,
                 sampleLabel = t.sampleLabel, oreNames = t.oreNames, reviewReason = t.reviewReason,
                 rawCur = t.rawCur, rawLimit = t.rawLimit, capped = t.capped,
-                stockError = t.stockError, limitError = t.limitError,
+                stockError = t.stockError, limitError = t.limitError, supplyState = feed, supplyElapsed = elapsed,
                 retries = t.retries or 0, suspendedUntil = t.suspendedUntil, lastFault = t.lastFault,
                 remaining = t.suspendedUntil and math.max(0, math.ceil(t.suspendedUntil - ctx.now)),
                 delta1h = report.delta1h(t.key),
@@ -480,10 +485,11 @@ function Backend.new(env)
         for i, line in ipairs(state.logs) do logsCopy[i] = line end
 
         return {
-            version = "2.5.1",
+            version = "2.6",
             time = now,
             running = state.running and true or false,
             devices = devicesSnap, ports = ports.snapshot(), itemNetwork = stock.status(),
+            supply = scheduler.supplySnapshot(),
             sides = sidesSnap,
             targets = targetsSnap,
             alerts = alertsSnap,
@@ -527,6 +533,20 @@ function Backend.new(env)
         appendLog("[紧急] 紧急停机已执行")
         return true
     end
+
+    commands["supply.configure"] = function(args)
+        if state.running then return false, "绑定网络前请先停止调度" end
+        local old = stock.routes()
+        local ok, why = stock.configure(args)
+        if not ok then return false, why end
+        timers.stock = -math.huge
+        if not saveConfig() then stock.configure(old, true); return false, "保存失败，已撤销网络修改" end
+        scheduler.supply.reset()
+        appendLog("[设备] 已保存网络绑定，耗材监测" .. (stock.routes().supply and "开启" or "关闭"))
+        return true
+    end
+
+    commands["supply.refresh"] = function() return scheduler.supply.refresh() end
 
     commands["ports.scan"] = function(args)
         local ok, err = ports.scan(args.address)
@@ -780,6 +800,9 @@ function Backend.new(env)
 
     commands.rescan = function()
         local res = devices.scan()
+        timers.drones, timers.stock = -math.huge, -math.huge
+        stock.invalidate()
+        scheduler.supply.invalidate()
         for _, rec in ipairs(res.added) do
             if rec.kind == "pump" or rec.kind == "miner" then gtapi.discover(rec) end
         end
@@ -796,6 +819,10 @@ function Backend.new(env)
         end
         local ok, parsed = cfg.parseTunable(name, args.value)
         if not ok then return false, tostring(parsed) end
+        if (name == "SUPPLY_WARN" and parsed >= CONFIG.SUPPLY_CRITICAL) or
+            (name == "SUPPLY_CRITICAL" and parsed <= CONFIG.SUPPLY_WARN) then
+            return false, "严重告警时间须大于预警时间"
+        end
         local previous = CONFIG[name]
         CONFIG[name] = parsed
         if not saveConfig() then CONFIG[name] = previous; return false, "参数保存失败" end
@@ -865,6 +892,7 @@ function Backend.new(env)
                     timers.param = ctx.now
                     timers.stock = -math.huge
                     stock.invalidate()
+                    scheduler.supply.invalidate()
                 end
             elseif name == "component_removed" then
                 local rec = devices.onRemoved(a)
@@ -872,6 +900,7 @@ function Backend.new(env)
                     timers.drones = -math.huge
                     timers.stock = -math.huge
                     stock.invalidate()
+                    scheduler.supply.invalidate()
                 else
                     devices.scan()
                     timers.drones = -math.huge

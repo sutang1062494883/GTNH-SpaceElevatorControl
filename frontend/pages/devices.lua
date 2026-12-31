@@ -567,15 +567,18 @@ function M.render(dc, ctx)
     if mode == "detail" and not narrow then mode = "list" end
     local h = small and (c.h >= 17 and 2 or 1) or 3
     local x = c.x + (small and 0 or 2)
-    local w = small and math.min(10, math.floor((c.w - 5) / 6)) or math.floor((c.w - 13) / 4)
-    local function tab(key, label)
-        ctx.button(rect(x, c.y, w, h), label, "devices.compactMode", key, { selected = mode == key })
-        x = x + w + (small and 1 or 3)
+    local w = small and math.min(10, math.floor((c.w - 5) / 6)) or math.floor((c.w - 16) / 5)
+    if narrow then w = math.floor((c.w - 12) / 7) end
+    local function tab(key, label, extra)
+        local width = w + (narrow and extra or 0)
+        ctx.button(rect(x, c.y, width, h), label, "devices.compactMode", key, { selected = mode == key })
+        x = x + width + (small and 1 or 3)
     end
     tab("list", narrow and "设备" or "设备管理")
     tab("config", narrow and "设置" or "运行设置")
     tab("calib", narrow and "校准" or "参数校准")
-    tab("ports", "转运器")
+    tab("ports", "转运器", 2)
+    tab("supply", "耗材管理", 4)
     if narrow then tab("detail", "详情") end
     local body = rect(c.x + 2, c.y + h + 1, c.w - 4, c.h - h - 1)
     local list, selected = deviceList(ctx)
@@ -588,6 +591,7 @@ function M.render(dc, ctx)
     if mode == "config" then drawConfig(dc, ctx, body)
     elseif mode == "calib" then drawCalib(dc, ctx, body)
     elseif mode == "ports" then Ports.render(dc, ctx, body)
+    elseif mode == "supply" then require("frontend/supply").render(dc, ctx, body)
     else drawDevices(dc, ctx, body, mode, list, selected) end
 end
 

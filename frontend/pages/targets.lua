@@ -46,7 +46,7 @@ local function detail(dc, ctx, r, t)
     local ratio = t.goal > 0 and (t.cur or 0) / t.goal or 0
     local _, status, fg = Theme.targetCode(t)
     local side = (ctx.snap.sides or {})[t.kind] or {}
-    local retrying = not t.holding and (t.retries or 0) > 0
+    local retrying = not t.supplyState and not t.holding and (t.retries or 0) > 0
     if not (t.holding or t.suspendedUntil or t.stockError or t.limitError or t.capped or side.switching) and side.machineActive and side.active and side.active.key == t.key then
         local partial = (side.activeCount or 0) < (side.total or 0)
         status, fg = partial and "部分运行" or "生产中", partial and C.YELLOW or C.GREEN
@@ -166,7 +166,7 @@ function M.render(dc, ctx)
         local value = "进度"
         if row then
             value = percent(ratio)
-            if row.holding or row.suspendedUntil or row.review or not row.enabled or row.stockError or row.limitError or row.capped or row.planError then
+            if row.supplyState or row.holding or row.suspendedUntil or row.review or not row.enabled or row.stockError or row.limitError or row.capped or row.planError then
                 local _, status, color = Theme.targetCode(row)
                 value, accent = status, color
             end

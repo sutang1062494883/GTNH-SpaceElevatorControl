@@ -4,6 +4,10 @@ local unpack = table.unpack or unpack
 
 -- 可调参数默认值（config.reset() 会写回 CONFIG）
 local DEFAULTS = {
+    SUPPLY_WAIT = 120,
+    SUPPLY_WARN = 180,
+    SUPPLY_CRITICAL = 600,
+    SUPPLY_GRACE = 30,
     AUTO_STANDBY = 1,
     FLUID_RESTART_PERCENT = 90,
     ITEM_RESTART_PERCENT = 90,
@@ -37,6 +41,10 @@ local DEFAULTS = {
 
 -- 允许 config.set 修改的参数（含取值范围）
 local TUNABLES = {
+    SUPPLY_WAIT = {min = 5, max = 86400, integer = true},
+    SUPPLY_WARN = {min = 5, max = 86400, integer = true},
+    SUPPLY_CRITICAL = {min = 5, max = 86400, integer = true},
+    SUPPLY_GRACE = {min = 5, max = 3600, integer = true},
     AUTO_STANDBY = {min = 0, max = 1, integer = true},
     FLUID_RESTART_PERCENT = {min = 1, max = 100, integer = true},
     ITEM_RESTART_PERCENT = {min = 1, max = 100, integer = true},
@@ -55,7 +63,7 @@ local TUNABLES = {
     SAMPLE_INTERVAL = {min = 1, max = 86400, nullable = false, integer = true},
 }
 
-local TUNABLE_ORDER = {"AUTO_STANDBY", "FLUID_RESTART_PERCENT", "ITEM_RESTART_PERCENT", "CHECK_INTERVAL", "SWITCH_MARGIN", "STOP_TIMEOUT", "PUMP_BATCH", "PLASMA_LEVEL", "SAMPLE_INTERVAL", "ROTATE_SECONDS", "MINER_TIER", "MINER_PARALLELS", "MINER_COMPUTE", "START_TIMEOUT", "RETRY_LIMIT", "SUSPEND_SECONDS"}
+local TUNABLE_ORDER = {"SUPPLY_WAIT", "SUPPLY_WARN", "SUPPLY_CRITICAL", "SUPPLY_GRACE", "AUTO_STANDBY", "FLUID_RESTART_PERCENT", "ITEM_RESTART_PERCENT", "CHECK_INTERVAL", "SWITCH_MARGIN", "STOP_TIMEOUT", "PUMP_BATCH", "PLASMA_LEVEL", "SAMPLE_INTERVAL", "ROTATE_SECONDS", "MINER_TIER", "MINER_PARALLELS", "MINER_COMPUTE", "START_TIMEOUT", "RETRY_LIMIT", "SUSPEND_SECONDS"}
 
 local CONFIG = {}
 local function reset()
@@ -70,8 +78,8 @@ local CONST = {
     SEMANTICS = {"planet", "gas", "batch", "distance", "parallels"},
     SEMANTIC_SET = {planet = true, gas = true, batch = true, distance = true, parallels = true},
     PERSIST_VERSION = 2,
-    CONFIG_FILE = "/elevator_config_v251.dat",
-    HISTORY_FILE = "/elevator_history_v251.dat",
+    CONFIG_FILE = "/elevator_config_v26.dat",
+    HISTORY_FILE = "/elevator_history_v26.dat",
     KINDS = {"pump", "miner", "transposer", "me", "fluid_if", "screen"},
     REPORT_CONST = {
         HOUR_INTERVAL = 600,      -- 10 分钟一个采样点
