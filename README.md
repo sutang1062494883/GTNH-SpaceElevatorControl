@@ -6,12 +6,40 @@ GTNH（GregTech New Horizons）2.9.3 的太空电梯自动化调度程序，运�
 
 | 版本 | 状态 | 更新摘要 | 下载 |
 | --- | --- | --- | --- |
-| **v2.8** | 当前版本 | 加工绑定核对、设备管理、等离子与算力读取、无增长告警 | [elevator_control_v2.8.zip](https://github.com/sutang1062494883/GTNH-SpaceElevatorControl/releases/download/v2.8/elevator_control_v2.8.zip) |
+| **v2.9** | 当前版本 | 默认监控物建议、目录选矿双栏预览、批量导入重构、同矿多目标、开采物与监控物自由组合 | [elevator_control_v2.9.zip](https://github.com/sutang1062494883/GTNH-SpaceElevatorControl/releases/download/v2.9/elevator_control_v2.9.zip) |
+| v2.8 | 历史版本 | 加工绑定核对、设备管理、等离子与算力读取、无增长告警 | [elevator_control_v2.8.zip](https://github.com/sutang1062494883/GTNH-SpaceElevatorControl/releases/download/v2.8/elevator_control_v2.8.zip) |
 | v2.7 及更早 | 历史版本 | 见 Releases | [Releases](https://github.com/sutang1062494883/GTNH-SpaceElevatorControl/releases) |
 
-当前版本源码位于 [`elevator_control_v2.8/`](elevator_control_v2.8)，也可以签出 Git 标签 `v2.8`。
+当前版本源码位于 [`elevator_control_v2.9/`](elevator_control_v2.9)，上一版本源码位于 [`elevator_control_v2.8/`](elevator_control_v2.8)；也可以分别签出 Git 标签 `v2.9`、`v2.8`。
 
 ## 更新内容
+
+### v2.9（相对 v2.8）
+
+**目录选矿与默认监控物品**
+- 新增 `backend/products.lua` 默认监控物品建议：普通 GT 矿石默认监控对应的粉；钻石、绿宝石、红宝石等采用宝石，煤矿石采用煤；电梯直接产出的粉、图纸和龙芯等默认监控自身。铂系矿石、硅岩、稀土等特殊矿及没有可靠默认物品的矿石留空，需用「样品箱」「输入 ID」或「直接监控」自行指定。
+- 「目标 → 目录选矿」改为左右双栏：左侧是电梯直接产物，右侧预览默认监控物品；支持拼音、中文、ID、Damage 和 #编号搜索，点选后进入设置页。
+- 更换监控物品不会改变开采物；手动指定监控物品后，重新选矿也会保留它；仍在使用目录默认值时，重新选矿会更新建议值。
+- 可自由组合电梯产物与 ME 监控物品，请自行核对外部加工线。监控物的 ID 和 Damage 决定库存查询，改名只改变显示。
+- 监控物 ID 可写成 `gregtech:gt.metaitem.01:2032`，省略 Damage 时默认为 0。
+- 选「手动参数」可指定无人机和距离，点任一自动策略恢复推荐。目标库存是补货终点，开采上限控制直接产物的堆积，填 0 可关闭；重启百分比为 1 至 100，填 0 跟随全局。
+
+**批量导入**
+- 将所需的监控物品放进样品箱，点「目标 → 批量导入」。程序分批读取样品，优先匹配电梯直出，其次查找对应的默认加工物；只有能匹配且有可用方案的明确项目才默认勾选。
+- 顶部统一设置目标量、开采上限、重启百分比和策略。点击目标量可改单行数值，点开采物可换矿，点监控物品进入完整设置；该行监控物固定为样品本身。多候选或仅凭材料名匹配的项目需自行勾选，未匹配或没有方案的项目可直接换矿，已存在和重复的监控物品会跳过。
+- 修改统一设置、重算或翻页时保留逐行覆盖；点「恢复默认」清除本行的参数覆盖但保留已选矿物；重算会更新推荐，样品变动则返回样品箱刷新。
+- 保留样品至导入完成。提交时重新核对各行样品、配方和参数，任一失败整批撤销。
+
+**同矿多目标**
+- 不同监控物品可以共用一个开采物，各自设置库存目标、开采上限和重启百分比；同一监控物品仍只保留一个目标。
+- 一个目标达标后，若下一个目标使用相同开采物、无人机和距离，且机组配置未变，程序会沿用运行参数继续补货。若设置了不同的开采上限，达到某一项的上限只会暂停该项。
+
+**升级与存档**
+- 新配置、历史和备份使用 `/elevator_config_v29.dat`、`/elevator_history_v29.dat` 文件名；首次启动可从 v2.8 的 v28 文件及备份导入，也可迁移 v2.7 使用的 v26 文件，旧版存档保留。
+- 旧版已核对的加工绑定继续有效；若有「目标 → 待核对」，请核对后保存并启用。编辑停用中的目标不会自动启用。
+
+**测试**
+- 回归测试进一步扩充：批量导入的逐行覆盖在统一设置修改、重算和翻页后保留，提交时整批撤销；同矿多目标独立补货与重启；删除目标时解绑设备及保存失败回滚等。
 
 ### v2.8（相对 v2.7）
 
@@ -36,15 +64,40 @@ GTNH（GregTech New Horizons）2.9.3 的太空电梯自动化调度程序，运�
 - 新增 `MINING_NO_GROWTH` 告警：矿机运行中、监控库存低于目标且连续 10 分钟没有增长时发出警告，提示检查加工路线、输出与消耗。同步消耗也会触发此现象，因此只告警、不自动停机。
 
 **存档、迁移与测试**
-- 新配置、历史与备份使用 `/elevator_config_v28.dat`、`/elevator_history_v28.dat` 文件名；首次启动可从 v2.7 使用的 v26 文件迁移，旧存档保留，用旧版启动仍可回退。
+- 新配置、历史与备份使用 `/elevator_config_v28.dat`、`/elevator_history_v28.dat` 文件名；首次启动可从 v2.7 使用的 v26 文件迁移，旧存档保留。
 - 新增 `tests/regression.lua` 回归测试，覆盖迁移、设备、等离子、选矿、样品、自定义绑定、批量编辑、回滚、停止与重启等场景。
 
 ## 安装和升级
 
-1. 停止旧版调度并退出。将整个 `elevator_control_v2.8` 目录复制到 OpenOS，保留 backend 和 frontend 的相对位置。
-2. 进入该目录运行 `start.lua`。如果本次开机已经运行过旧版，先重启 OC 电脑，避免复用旧 Lua 模块。
-3. 首次启动会尝试从 v2.7 使用的 `/elevator_config_v26.dat` 和 `/elevator_history_v26.dat` 及备份导入。后续只写 `/elevator_config_v28.dat`、`/elevator_history_v28.dat` 和相应备份。用旧版启动可回到原存档。
-4. 先看「目标 → 待核对」，重新选择加工原料、确认路线并启用相应目标。旧版里开采物与监控物品不同的目标会暂停，直接产物仍按原有规则校验。
+1. 停止旧版调度并退出。将整个 `elevator_control_v2.9` 目录复制到 OpenOS，保留 backend 和 frontend 的相对位置。
+2. 若本次开机已运行旧版，请先重启 OC 电脑以清除旧模块缓存。进入新目录运行 `start.lua`。
+3. 初次启动优先读取 v2.8 的 `/elevator_config_v28.dat` 和 `/elevator_history_v28.dat` 及备份，也可迁移 v2.7 使用的 v26 文件。新配置、历史和备份使用 v29 文件名。旧版存档保留。
+4. 旧版已核对的加工绑定继续有效。若有「目标 → 待核对」，请核对后保存并启用。编辑停用中的目标不会自动启用。
+
+## 创建采矿目标
+
+### 目录选矿
+
+在「目标」页点「目录选矿」或按 N。列表左侧是电梯直接产物，右侧预览默认监控物品。支持拼音、中文、ID、Damage 和 #编号。点选后直接进入设置页。
+
+- 普通 GT 矿石默认监控对应的粉。钻石、绿宝石、红宝石等采用宝石，煤矿石采用煤。电梯直接产出的粉、图纸和龙芯等默认监控自身。
+- 铂系矿石、硅岩、稀土等特殊矿及没有可靠默认物品的矿石会留空。用「样品箱」「输入 ID」或「直接监控」指定监控物。ID 可写成 `gregtech:gt.metaitem.01:2032`，省略 Damage 默认为 0。
+- 换监控物不会改变开采物。手动指定监控物以后重新选矿也会保留它。仍在使用目录默认值时，重新选矿会更新建议。
+- 可以自由组合电梯产物和 ME 监控物品。请自行核对外部加工线。监控物的 ID 和 Damage 决定库存查询，改名只改显示。
+- 选「手动参数」可指定无人机和距离。点任一自动策略恢复推荐。目标库存是补货终点，开采上限控制直接产物的堆积，填 0 可关闭。重启百分比为 1 至 100，填 0 跟随全局。
+
+### 批量导入
+
+将所需的监控物品放进样品箱，点「目标 → 批量导入」。程序分批读取样品，优先匹配电梯直出，其次查找对应的默认加工物。只有能匹配并有可用方案的明确项目才默认勾选。
+
+- 顶部统一设置目标量、开采上限、重启百分比和策略。点击目标量改单行数值，点开采物换矿，点监控物品进入完整设置。该行的监控物固定为样品。
+- 多候选或仅凭材料名匹配的项目需自行勾选。未匹配或没有方案的项目可以直接换矿。已存在和重复的监控物品会跳过。
+- 修改统一设置、重算或翻页时保留逐行覆盖。点「恢复默认」清除本行的参数覆盖，保留已选矿物。重算会更新推荐，样品变动则返回样品箱刷新。
+- 保留样品至导入完成。提交时重新核对各行样品、配方和参数，任一失败整批撤销。
+
+### 同矿多目标
+
+不同监控物品可以共用一个开采物，各自设置库存、开采上限和重启百分比。同一监控物品仍只保留一个目标。一个目标达标后，若下一个目标使用相同开采物、无人机和距离，且机组配置未变，程序会沿用运行参数继续补货。若设置了不同的开采上限，达到某一项的上限只会暂停该项。
 
 ## 设备管理
 
@@ -77,13 +130,14 @@ GTNH（GregTech New Horizons）2.9.3 的太空电梯自动化调度程序，运�
 
 以锇粉为例，2.9.3 的铂系纯粉矿池直接产出锇粉，要求 Mk-II 及以上、T7～T10 无人机、距离 25～200。末地锇矿石来自另一个矿池，要求 Mk-I 及以上、T3～T7、距离 10～50。两者的 Damage 都是 2083，但物品 ID 不同。
 
-放入锇粉样品默认选择直出。若已接通铂系处理线，可点「返回选矿」并选择末地锇矿石。常规锇矿处理可产生 Rarest Metal Residue（稀有金属渣），仍需后续分离。程序不控制外部化工线。不同整合包和自定义配方需以游戏内 NEI 为准。
+批量导入锇粉样品默认选择直出。若已接通铂系处理线，可点该行开采物改选末地锇矿石。也可在目录选择末地锇矿石，再指定锇粉作为监控物。常规锇矿处理可产生 Rarest Metal Residue（稀有金属渣），仍需后续分离。程序不控制外部化工线。不同整合包和自定义配方需以游戏内 NEI 为准。
 
 单机开采速度按采矿配方、无人机、机组等级、并行、算力与等离子估算，按默认超频设置计算，不含后续加工收率、物流等待、服务器卡顿或项目折扣。补货看监控物品库存，开采物上限看直接掉落物库存。持续运行 10 分钟无监控库存增长会告警。因同步消耗也会出现此现象，告警不会自动停机。
 
 ## 核对资料与测试
 
 - [GTNH 2.9.3 版本清单](https://github.com/GTNewHorizons/DreamAssemblerXXL/blob/master/releases/manifests/2.9.3.json)
+- [GT5 粉和宝石的物品编号](https://github.com/GTNewHorizons/GT5-Unofficial/blob/5.09.54.279/src/main/java/gregtech/common/items/MetaGeneratedItem01.java)。默认建议在 `backend/products.lua`，请按实际 ME 物品核对，尤其是有自定义配方的服务器。
 - [GT5 5.09.54.279 采矿配方](https://github.com/GTNewHorizons/GT5-Unofficial/blob/5.09.54.279/src/main/java/gtnhintergalactic/recipe/SpaceMiningRecipes.java)
 - [矿机参数、并行和等离子](https://github.com/GTNewHorizons/GT5-Unofficial/blob/5.09.54.279/src/main/java/gtnhintergalactic/tile/multi/elevatormodules/TileEntityModuleMiner.java)
 - [铂系产物替换](https://github.com/GTNewHorizons/GT5-Unofficial/blob/5.09.54.279/src/main/java/bartworks/system/material/gtenhancement/PlatinumSludgeOutputs.java) 和 [后续加工](https://github.com/GTNewHorizons/GT5-Unofficial/blob/5.09.54.279/src/main/java/bartworks/system/material/gtenhancement/PlatinumSludgeRecipes.java)
