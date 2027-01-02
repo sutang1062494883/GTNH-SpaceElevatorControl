@@ -364,13 +364,10 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
     end
 
     local function miningSettings(miners)
-        local tier = CONFIG.MINER_TIER
-        for _, rec in ipairs(miners) do
-            if rec.tier then tier = math.min(tier, rec.tier) end
-        end
-        return {MINER_TIER = tier, MINER_PARALLELS = CONFIG.MINER_PARALLELS,
-            MINER_COMPUTE = CONFIG.MINER_COMPUTE, PLASMA_LEVEL = CONFIG.PLASMA_LEVEL}
+        return Mining.settings(CONFIG, miners, item.plasma)
     end
+
+    function self.setPlasma(value) item.plasma = value end
 
     local function matchingParams(target, level, distance)
         return (target.droneLevel == nil or target.droneLevel == level)
@@ -427,7 +424,7 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
     end
 
     local function minerSignature(miners, transposers)
-        local signature = {CONFIG.MINER_TIER, CONFIG.MINER_PARALLELS, CONFIG.MINER_COMPUTE, CONFIG.PLASMA_LEVEL}
+        local signature = {CONFIG.MINER_PARALLELS, CONFIG.MINER_COMPUTE}
         for _, rec in ipairs(miners) do signature[#signature + 1] = rec.address .. "@" .. tostring(rec.tier) end
         signature[#signature + 1] = "/"
         for _, rec in ipairs(transposers) do signature[#signature + 1] = rec.address end
@@ -532,6 +529,30 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
         return false
     end
 
+    -- 净库存不涨也可能是正在消耗。只告警，不打断生产或更改目标。
+    local function checkOutput(task, target, now)
+        if not task then return end
+        if not target or not item.machineActive or not item.workAllowed or target.stockError
+            or target.cur >= target.goal or task.oreKey ~= target.oreKey then
+            task.sample = nil
+            return
+        end
+        local sample = task.sample
+        if not sample or sample.count < target.cur or now - sample.time > CONFIG.STATUS_REFRESH_INTERVAL * 3 then
+            task.sample = {count=target.cur, since=now, time=now}
+            return
+        end
+        sample.time, sample.count = now, target.cur
+        if not sample.warned and now - sample.since >= 600 then
+            sample.warned = true
+            local ore = Mining.items[Mining.index(target.oreKey)]
+            local msg = target.label .. " 库存连续 10 分钟未增长，正在开采 " .. ore[1]
+                .. "，请检查加工路线、输出与消耗"
+            alerts.raise("MINING_NO_GROWTH", "warn", msg, "growth:" .. target.key)
+            writeLog("[警告] " .. msg)
+        end
+    end
+
     function self.refreshStatus()
         for _, side in pairs(sides) do
             local watch = side.watch
@@ -545,6 +566,7 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
                 return restartOne(side, target, rec, allowed)
             end, side == item and supply or nil)
             if fault then retry(side, target, fault.reason, fault.rec, fault.code, since) end
+            if side == item then checkOutput(item.active, target, ctx.now) end
         end
     end
 
@@ -645,7 +667,7 @@ local function new(env, ctx, devices, gtapi, targets, stock, alerts, log)
         local function sideCopy(side)
             local sw = side.switching
             return {
-                active = cfg.clone(side.active),
+                active = cfg.clone(side.active), plasma = cfg.clone(side.plasma),
                 activeCount = side.activeCount or 0, total = side.total or 0, faults = side.faults or 0,
                 switching = sw and {label = sw.label, phase = sw.phase, deadline = sw.deadline},
                 machineActive = side.machineActive and true or false,

@@ -195,7 +195,7 @@ local function new(ctx)
             enabled = opts.enabled ~= false, goal = math.floor(goal),
             batch = cfg.encodePara(level, code), droneLevel = level, distance = code,
             oreKey = opts.oreKey, strategy = opts.strategy, rawLimit = opts.rawLimit or Mining.DEFAULT_RAW_LIMIT,
-            sampleLabel = opts.sampleLabel, oreNames = opts.oreNames, explicit = opts.explicit,
+            sampleLabel = opts.sampleLabel, oreNames = opts.oreNames, explicit = opts.explicit, processConfirmed = opts.processConfirmed,
         })
     end
 
@@ -237,7 +237,7 @@ local function new(ctx)
                 batch = t.batch, planet = t.planet, gas = t.gas,
                 droneLevel = t.droneLevel, distance = t.distance,
                 oreKey = t.oreKey, strategy = t.strategy, review = t.review, rawLimit = t.rawLimit,
-                sampleLabel = t.sampleLabel, oreNames = t.oreNames, explicit = t.explicit,
+                sampleLabel = t.sampleLabel, oreNames = t.oreNames, explicit = t.explicit, processConfirmed = t.processConfirmed,
                 customRestart = t.customRestart, holding = t.holding or nil,
                 pauseLeft = t.suspendedUntil and math.max(0, math.ceil(t.suspendedUntil - ctx.now)),
                 pauseReason = t.suspendedUntil and t.lastFault or nil,
@@ -271,6 +271,7 @@ local function new(ctx)
                 if not fluid then
                     t.oreKey, t.strategy = d.oreKey, d.strategy
                     t.sampleLabel, t.oreNames, t.explicit = d.sampleLabel or t.label, d.oreNames, d.explicit == true
+                    t.processConfirmed = d.processConfirmed == true
                     t.rawLimit = math.max(0, math.floor(tonumber(d.rawLimit) or Mining.DEFAULT_RAW_LIMIT))
                     if not valid or d.review or d.distance == nil then
                         t.enabled = false

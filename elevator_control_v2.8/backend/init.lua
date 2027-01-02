@@ -71,6 +71,7 @@ function Backend.new(env)
     local ports = Ports.new(devices)
     local gtapi = Gtapi.new(env, ctx, devices, alerts, appendLog)
     local stock = Stock.new(env, ctx, devices, alerts, appendLog)
+    local plasma = require("backend/plasma").new(ctx, devices, stock, alerts)
     local targets = Targets.new(ctx)
     local scheduler = Scheduler.new(env, ctx, devices, gtapi, targets, stock, alerts, appendLog)
     local report = Report.new(env, ctx, targets, stock, alerts, appendLog)
@@ -175,6 +176,15 @@ function Backend.new(env)
     end
 
     local nextPlan = 0
+    local lastPlasma, lastCompute
+    local function refreshPlasma()
+        scheduler.setPlasma(nil)
+        local feed = plasma.refresh()
+        scheduler.setPlasma(feed)
+        if lastPlasma ~= feed.level or lastCompute ~= feed.compute then
+            lastPlasma, lastCompute, nextPlan = feed.level, feed.compute, 0
+        end
+    end
     local function planMining(now, replan)
         if not replan and now < nextPlan then return end
         nextPlan = now + CONFIG.CHECK_INTERVAL
@@ -245,6 +255,11 @@ function Backend.new(env)
 
         step("devices.scan", function()
             devices.scan()
+            devices.rememberBinding(ports.serialize().address, "transposer")
+            local routes = stock.routes()
+            devices.rememberBinding(routes.item, "me")
+            devices.rememberBinding(routes.supply, "me")
+            devices.rememberBinding(routes.fluid, "fluid_if")
             local s = devices.summary()
             appendLog(string.format("[扫描] 泵%d 矿机%d 转运器%d 屏幕%d",
                 s.pumps, s.miners, s.transposers, s.screens))
@@ -276,6 +291,8 @@ function Backend.new(env)
         step("stock.prefetch", function()
             stock.prefetch(ctx.now)
         end)
+
+        step("plasma", refreshPlasma)
 
         step("report.sample", function()
             scheduler.updateRatios()
@@ -341,19 +358,18 @@ function Backend.new(env)
             end
         end)
 
-        sub("stock", function()
-            if now - timers.stock >= CONFIG.STOCK_QUERY_INTERVAL then
-                timers.stock = now
-                stock.prefetch(now)
-            end
-        end)
-
         sub("params", function()
             if now - timers.param >= CONFIG.PARAM_REFRESH_INTERVAL then
                 timers.param = now
                 gtapi.refresh()
             end
         end)
+
+        if now - timers.stock >= CONFIG.STOCK_QUERY_INTERVAL then
+            timers.stock = now
+            sub("stock", function() stock.prefetch(now) end)
+            sub("plasma", refreshPlasma)
+        end
 
         sub("scheduler", function()
             scheduler.tick(now, function(t, replan)
@@ -433,7 +449,7 @@ function Backend.new(env)
                 gas = gas,
                 droneLevel = droneLevel,
                 distance = distance, damage = t.damage, strategy = t.strategy, oreKey = t.oreKey,
-                planError = t.planError, rate = t.rate, review = t.review, name = t.name,
+                planError = t.planError, rate = t.rate, processConfirmed = t.processConfirmed, review = t.review, name = t.name,
                 sampleLabel = t.sampleLabel, oreNames = t.oreNames, reviewReason = t.reviewReason,
                 rawCur = t.rawCur, rawLimit = t.rawLimit, capped = t.capped,
                 stockError = t.stockError, limitError = t.limitError, supplyState = feed, supplyElapsed = elapsed,
@@ -546,6 +562,12 @@ function Backend.new(env)
         return true
     end
 
+    commands["plasma.refresh"] = function()
+        stock.prefetch(ctx.now)
+        refreshPlasma()
+        return true
+    end
+
     commands["supply.refresh"] = function() return scheduler.supply.refresh() end
 
     commands["ports.scan"] = function(args)
@@ -614,7 +636,7 @@ function Backend.new(env)
     commands["target.mine"] = function(args)
         local settings, drones = miningContext()
         local item = {name = args.itemName, damage = args.damage, label = args.label,
-            oreNames = args.oreNames, sampleLabel = args.sampleLabel}
+            oreNames = args.oreNames, sampleLabel = args.sampleLabel, processConfirmed = args.processConfirmed}
         local opts, why = Binding.options(item, args.oreKey, args.strategy, tonumber(args.goal),
             tonumber(args.rawLimit or Mining.DEFAULT_RAW_LIMIT), args.batch, args.explicit, settings, drones, targets.list())
         if not opts then return false, why end
@@ -798,6 +820,41 @@ function Backend.new(env)
         return true
     end
 
+    -- 批量清理保留绑定。单台解除绑定先写入新配置，失败则保持原状。
+    commands["devices.forget"] = function(args)
+        local addresses = args.addresses
+        if type(addresses) ~= "table" or #addresses == 0 then return false, "未选择离线设备" end
+        local routes, port = stock.routes(), ports.serialize().address
+        local commit
+        for _, address in ipairs(addresses) do
+            if address == port or address == routes.item or address == routes.fluid or address == routes.supply then
+                if state.running or #addresses ~= 1 or args.unbind ~= true then
+                    return false, "该设备仍有绑定，须停止调度后单独移除"
+                end
+                commit = function()
+                    local data = collectConfig()
+                    if address == port then data.ports.address = nil end
+                    for _, role in ipairs({"item","fluid","supply"}) do
+                        if routes[role] == address then data.routes[role] = nil end
+                    end
+                    if not data.routes.item or not data.routes.fluid then data.routes.supply = nil end
+                    local saved, err = persistence.saveConfig(data)
+                    if not saved then return false, "解除绑定保存失败：" .. tostring(err) end
+                    if address == port then ports.load(data.ports) end
+                    stock.configure(data.routes, true)
+                    scheduler.supply.reset()
+                    return true
+                end
+            end
+        end
+        local ok, err = devices.forget(addresses, commit)
+        if not ok then return false, err end
+        for _, address in ipairs(addresses) do ports.forget(address) end
+        timers.param, timers.stock = -math.huge, -math.huge
+        appendLog("[设备] 已移除 " .. #addresses .. " 条离线记录")
+        return true
+    end
+
     commands.rescan = function()
         local res = devices.scan()
         timers.drones, timers.stock = -math.huge, -math.huge
@@ -827,6 +884,11 @@ function Backend.new(env)
         CONFIG[name] = parsed
         if not saveConfig() then CONFIG[name] = previous; return false, "参数保存失败" end
         appendLog("[配置] " .. tostring(name) .. " = " .. tostring(parsed))
+        if name == "PLASMA_SIDE" then
+            plasma.reset()
+            timers.stock = -math.huge
+            scheduler.setPlasma(nil)
+        end
         local writeErr = nil
         if name == "PUMP_BATCH" then
             if parsed ~= nil and gtapi.mapped("pump", "batch") then

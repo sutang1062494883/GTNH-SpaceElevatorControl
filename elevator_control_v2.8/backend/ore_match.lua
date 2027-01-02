@@ -327,4 +327,55 @@ function M.match(item)
     return ids, reason
 end
 
+-- 加工候选与物品精确匹配分开。GT5-Unofficial 5.09.54.279
+-- SpaceMiningRecipes / PlatinumSludgeOutputs / WerkstoffLoader。
+local oreForDust, powderForOre, residues = {}, {}, {}
+for _, entry in ipairs({{83,69}, {84,70}, {85,47}, {52,53}}) do
+    local meta = entry[1] + 2000
+    local ore = Mining.index("I:gregtech:gt.blockores2:" .. meta)
+    local powder = Mining.index("I:gregtech:gt.metaitem.01:" .. meta)
+    oreForDust[powder], powderForOre[ore], residues[entry[2]] = ore, powder, ore
+end
+
+function M.direct(item, id)
+    local ore = Mining.items[id]
+    return ore and item.name == ore[2] and tonumber(item.damage or 0) == ore[3]
+end
+
+function M.candidates(item)
+    local meta = tonumber(item.damage)
+    if item.name == "bartworks:gt.bwMetaGenerateddust" and residues[meta] then
+        return {residues[meta]}, "铂系中间产物，需确认加工线"
+    end
+    local ids, reason = M.match({name=item.name, damage=item.damage,
+        label=item.sampleLabel or item.label, oreNames=item.oreNames})
+    if #ids == 1 then
+        local id = ids[1]
+        if oreForDust[id] then
+            return {id, oreForDust[id]}, "可直接采粉，选矿石需铂系处理"
+        elseif powderForOre[id] and not M.direct(item,id) then
+            return {powderForOre[id], id}, "请确认铂系加工原料"
+        end
+    elseif #ids == 0 then
+        local name = clean(item.sampleLabel or item.label or "")
+        if name:find("稀有金属渣",1,true) or name:find("稀有金属残渣",1,true)
+            or name:find("rarestmetalresidue",1,true) then
+            return {residues[69]}, "锇矿处理候选，需确认加工线"
+        end
+    end
+    return ids, reason
+end
+
+function M.route(item, id)
+    if M.direct(item, id) then return "电梯直出" end
+    local name = Mining.items[id] and Mining.items[id][1] or ""
+    if powderForOre[id] then
+        return id == residues[69] and "铂系处理（经稀有金属渣）" or "铂系矿处理"
+    end
+    if name:find("硅岩",1,true) then return "硅岩处理" end
+    if name:find("稀土",1,true) then return "稀土分离" end
+    if name:find("矿石",1,true) then return "矿石加工" end
+    return "后续加工"
+end
+
 return M

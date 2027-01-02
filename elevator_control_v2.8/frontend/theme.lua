@@ -249,7 +249,7 @@ function Theme.targetCode(t)
     if t.supplyState then return "[~]", t.supplyState, Theme.C.YELLOW end
     if t.waiting then return "[=]", "待机", Theme.C.CYAN end
     if t.holding and t.satisfied then return "[+]", "达标", Theme.C.GREEN end
-    if t.enabled and t.capped then return "[=]", "原矿满", Theme.C.YELLOW end
+    if t.enabled and t.capped then return "[=]", "已限采", Theme.C.YELLOW end
     if t.planError and t.enabled then return "[!]", "无方案", Theme.C.YELLOW end
     if not t.enabled then return "[-]", "停用", Theme.C.DIM end
     local r = tonumber(t.ratio) or 0

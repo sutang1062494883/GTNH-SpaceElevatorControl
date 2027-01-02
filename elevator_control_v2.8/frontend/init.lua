@@ -154,6 +154,7 @@ local messages = {
     ["supply.configure"] = "库存网络已保存", ["supply.refresh"] = "已查询全部耗材",
     rescan = "设备扫描完成", ["target.set"] = "目标已更新", ["target.remove"] = "目标已删除",
     ["alert.ackAll"] = "已确认全部告警", ["config.set"] = "运行参数已更新",
+    ["devices.forget"] = "已清理离线记录", ["plasma.refresh"] = "等离子读数已刷新",
     ["param.map"] = "参数映射已更新", ["ports.scan"] = "已扫描六面容器", ["ports.configure"] = "转运器配置已保存",
 }
 

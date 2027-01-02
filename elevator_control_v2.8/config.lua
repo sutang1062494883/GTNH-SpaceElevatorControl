@@ -28,8 +28,9 @@ local DEFAULTS = {
     STATUS_REFRESH_INTERVAL = 5.0,-- 机器运行状态刷新间隔（秒）
     DRONE_REFRESH_INTERVAL = 10.0,-- 末影箱无人机库存刷新间隔（秒）
     PUMP_BATCH = 64,              -- 泵模块批处理，nil 关闭自动设置
-    PLASMA_LEVEL = 5,             -- 按实际供给的等离子等级估算产速
-    MINER_TIER = 3,
+    PLASMA_SIDE = 6,              -- 0~5 固定转运器方向，6 自动
+    PLASMA_LEVEL = 1,             -- 未识别供给时的估算值
+    MINER_TIER = 3,               -- 无设备预览与存档校验
     MINER_PARALLELS = 8,
     MINER_COMPUTE = 0,
     SIDE_DRONE = 0,               -- 无人机末影箱方向（sides.down）
@@ -56,14 +57,14 @@ local TUNABLES = {
     SWITCH_MARGIN = {min = 0.001, max = 1, nullable = false, integer = false},
     STOP_TIMEOUT = {min = 1, max = 3600, nullable = false, integer = false},
     PUMP_BATCH = {min = 0, max = 1000000, nullable = true, integer = true},
+    PLASMA_SIDE = {min = 0, max = 6, integer = true},
     PLASMA_LEVEL = {min = 1, max = 5, integer = true},
-    MINER_TIER = {min = 1, max = 3, integer = true},
     MINER_PARALLELS = {min = 1, max = 8, integer = true},
     MINER_COMPUTE = {min = 0, max = 10000000, integer = true},
     SAMPLE_INTERVAL = {min = 1, max = 86400, nullable = false, integer = true},
 }
 
-local TUNABLE_ORDER = {"SUPPLY_WAIT", "SUPPLY_WARN", "SUPPLY_CRITICAL", "SUPPLY_GRACE", "AUTO_STANDBY", "FLUID_RESTART_PERCENT", "ITEM_RESTART_PERCENT", "CHECK_INTERVAL", "SWITCH_MARGIN", "STOP_TIMEOUT", "PUMP_BATCH", "PLASMA_LEVEL", "SAMPLE_INTERVAL", "ROTATE_SECONDS", "MINER_TIER", "MINER_PARALLELS", "MINER_COMPUTE", "START_TIMEOUT", "RETRY_LIMIT", "SUSPEND_SECONDS"}
+local TUNABLE_ORDER = {"SUPPLY_WAIT", "SUPPLY_WARN", "SUPPLY_CRITICAL", "SUPPLY_GRACE", "AUTO_STANDBY", "FLUID_RESTART_PERCENT", "ITEM_RESTART_PERCENT", "CHECK_INTERVAL", "SWITCH_MARGIN", "STOP_TIMEOUT", "PUMP_BATCH", "PLASMA_SIDE", "PLASMA_LEVEL", "SAMPLE_INTERVAL", "ROTATE_SECONDS", "MINER_PARALLELS", "MINER_COMPUTE", "START_TIMEOUT", "RETRY_LIMIT", "SUSPEND_SECONDS"}
 
 local CONFIG = {}
 local function reset()
@@ -74,13 +75,13 @@ end
 reset()
 
 local CONST = {
-    APP_VERSION = "2.7",
+    APP_VERSION = "2.8",
     DRONE_ITEM = "gtnhintergalactic:item.MiningDrone",
     SEMANTICS = {"planet", "gas", "batch", "distance", "parallels"},
     SEMANTIC_SET = {planet = true, gas = true, batch = true, distance = true, parallels = true},
     PERSIST_VERSION = 2,
-    CONFIG_FILE = "/elevator_config_v26.dat",
-    HISTORY_FILE = "/elevator_history_v26.dat",
+    CONFIG_FILE = "/elevator_config_v28.dat",
+    HISTORY_FILE = "/elevator_history_v28.dat",
     KINDS = {"pump", "miner", "transposer", "me", "fluid_if", "screen"},
     REPORT_CONST = {
         HOUR_INTERVAL = 600,      -- 10 分钟一个采样点

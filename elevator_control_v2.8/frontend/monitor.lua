@@ -60,6 +60,9 @@ function M.action(app, action, pushNumpad)
     local m = app.state.modals[#app.state.modals]
     if not m or m.type ~= "monitor" then return false end
     if action == "monitor.exit" then exit(app, m)
+    elseif action == "monitor.back" then
+        m.picker.details = false
+        app:_popModal()
     elseif action == "monitor.sample" then
         require("frontend/samples").open(app, function(item) changeItem(app, m, item) end)
     elseif action == "monitor.manual" then manual(app, m)
@@ -73,7 +76,7 @@ function M.action(app, action, pushNumpad)
     elseif action == "monitor.goal" or action == "monitor.limit" then
         local limit = action == "monitor.limit"
         local key = limit and "rawLimit" or "goal"
-        pushNumpad(app, limit and "原矿上限  /  0 关闭" or "监控物品目标量", m[key], function(n)
+        pushNumpad(app, limit and "开采物上限  /  0 关闭" or "监控物品目标量", m[key], function(n)
             if n < (limit and 0 or 1) or n > 1e15 or n ~= math.floor(n) then
                 app:_toast("数量须为有效整数", "warn")
             else
@@ -85,15 +88,31 @@ function M.action(app, action, pushNumpad)
     return true
 end
 
-function M.save(app, m)
+function M.save(app, m, confirmed)
     local item, picker = m.item, m.picker
     local old = picker.plan
     Ore.refresh(picker, app.state.lastSnapshot)
     if not picker.plan then app:_toast(picker.reason, "warn"); return false end
     if not old or old.batch ~= picker.plan.batch then app:_toast("可用方案已变化，请重新确认", "warn"); return false end
+    local processed = not Match.direct(item, picker.id)
+    if processed and not confirmed then
+        app:_pushModal({type="confirm", title="确认加工路线", accept="确认绑定",
+            lines={"开采 " .. m.raw.label, "监控 " .. item.label,
+                Match.route(item,picker.id) .. "，成品收率未知",
+                "请确认已接通加工线。产速只统计电梯直接产物。"},
+            onOk=function()
+                local saved = M.save(app, m, true)
+                if saved then
+                    local st = app.state
+                    st.targetFilter, st.selectedTarget, st.pages.targets = "item", saved, 1
+                    st.tab, st.targetDetail, st.lastTargetKey = "targets", false, nil
+                end
+            end})
+        return false
+    end
     local key = m.target and m.target.key
     local args = {key = key, itemName = item.name, damage = item.damage, label = item.label,
-        sampleLabel = item.sampleLabel, oreNames = item.oreNames, explicit = picker.explicit,
+        sampleLabel = item.sampleLabel, oreNames = item.oreNames, explicit = picker.explicit, processConfirmed = processed,
         oreKey = Match.key(picker.id), strategy = picker.mode,
         batch = picker.plan.batch, rawLimit = m.rawLimit, goal = m.goal}
     if not app:_cmd("target.mine", args, true) then return false end
@@ -129,13 +148,14 @@ function M.render(dc, ctx, m)
     if large then y = y + 1 end
     group({{"读取样品", "monitor.sample"}, {"手动输入", "monitor.manual"}})
     group({{"修改名称", "monitor.label"}, {"刷新 ME 库存", "monitor.check"}})
-    row("开采  " .. m.raw.label, C.PURPLE)
+    local direct = Match.direct(item,p.id)
+    row("开采  " .. m.raw.label .. "  /  " .. Match.route(item,p.id) .. (direct and "" or "，收率未知"), direct and C.PURPLE or C.YELLOW)
     if not compact then
-        row((p.matchReason or "直接选择原矿") .. "    /    原矿库存 " .. (m.rawError and "读取失败" or Theme.comma(m.rawCount)), C.DIM)
+        row((p.matchReason or "从目录选择") .. "    /    开采库存 " .. (m.rawError and "读取失败" or Theme.comma(m.rawCount)), C.DIM)
     end
     if large then y = y + 1 end
     group({{"目标量 " .. Theme.shortNum(m.goal), "monitor.goal", {fg = C.CYAN}},
-        {"原矿上限 " .. (m.rawLimit > 0 and Theme.shortNum(m.rawLimit) or "关闭"), "monitor.limit", {fg = C.YELLOW}}})
+        {"开采物上限 " .. (m.rawLimit > 0 and Theme.shortNum(m.rawLimit) or "关闭"), "monitor.limit", {fg = C.YELLOW}}})
     local buttons = {}
     for i, mode in ipairs({"speed", "energy", "supply"}) do
         buttons[i] = {Mining.modes[mode], "monitor.strategy", {selected = p.mode == mode}, mode}
@@ -145,17 +165,17 @@ function M.render(dc, ctx, m)
     if plan then
         row("无人机 T" .. plan.drone .. "    推荐 " .. plan.from .. "~" .. plan.to .. "    写入 " .. plan.distance, C.CYAN)
         if not compact then
-            row("可采距离  " .. Mining.range(p.id, plan.drone, p.settings) .. "    /    期望产速 " .. string.format("%.4f", plan.rate) .. " 个/秒", C.GREEN)
+            row("可采距离  " .. Mining.range(p.id, plan.drone, p.settings) .. "    /    单机开采 " .. string.format("%.4f", plan.rate) .. " 个/秒", C.GREEN)
         end
         if large then row(p.stock and "按可用无人机计算" or "库存未读到，按全等级估算", C.DIM) end
     else row(p.reason or "无可用方案", C.YELLOW) end
     local bottom = r.y + r.h - bh - 1
     if y < bottom then
         if m.target and m.target.review then row("保存后请点击启用目标，确认后再参与调度。", C.YELLOW)
-        else row("样品可取回。原矿达上限暂停，填 0 关闭上限。", C.DIM) end
+        else row("样品可取回。开采物达上限暂停，填 0 关闭上限。", C.DIM) end
     end
     y = bottom
-    group({{"退出", "monitor.exit"}, {"< 返回选矿", "modal.close"},
+    group({{"退出", "monitor.exit"}, {"< 返回选矿", "monitor.back"},
         {m.target and "保存修改" or "确认添加", "monitor.save", {primary = true, disabled = not plan}}})
 end
 

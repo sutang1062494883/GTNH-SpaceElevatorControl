@@ -35,6 +35,9 @@ local function preview(m, item)
     if not ids or #ids == 0 then return {status = "无匹配", note = "需指定，请单独选矿"} end
     if #ids > 1 then return {status = "多候选", note = #ids .. " 种，需指定开采物"} end
     local id = ids[1]
+    if not Match.direct(item, id) then
+        return {status = "需核对", note = "加工收率未知，请单独选矿"}
+    end
     if not m.plans[id] then
         local plan, err = Mining.best(id, m.mode, m.settings, m.stock, m.targets)
         m.plans[id] = {plan = plan, ore = Mining.items[id][1], oreKey = Match.key(id),
@@ -68,7 +71,7 @@ local function submit(app, m)
     local args = {rows = rows, goal = m.goal, strategy = m.mode}
     app:_pushModal({type = "confirm", title = "确认批量导入", accept = "确认添加",
         lines = {"新增 " .. #rows .. " 个生产目标，跳过 " .. (#m.list - #rows) .. " 格。",
-            "每项目标库存  " .. Theme.comma(m.goal) .. "    原矿上限  " .. Theme.shortNum(Mining.DEFAULT_RAW_LIMIT),
+            "每项目标库存  " .. Theme.comma(m.goal) .. "    开采物上限  " .. Theme.shortNum(Mining.DEFAULT_RAW_LIMIT),
             "采矿策略  " .. Mining.modes[m.mode],
             "已有目标不覆盖。请保留样品至保存完成。"},
         onOk = function()

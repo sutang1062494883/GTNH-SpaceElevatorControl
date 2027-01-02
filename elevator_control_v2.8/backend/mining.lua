@@ -177,7 +177,12 @@ local function checkedSettings(settings)
     for _, key in ipairs(miningKeys) do
         local value = settings[key]
         if value == nil then value = cfg.CONFIG[key] end
-        local ok, n = cfg.parseTunable(key, value)
+        local ok, n
+        if key == "MINER_TIER" then
+            ok, n = voltage[value] ~= nil, voltage[value] and value or "矿机等级无效"
+        else
+            ok, n = cfg.parseTunable(key, value)
+        end
         if not ok then return nil, n end
         out[key] = n
     end
@@ -223,16 +228,29 @@ function Mining.range(id, level, settings)
     return #parts > 0 and table.concat(parts, "、") or "无可采距离"
 end
 
+-- 混合机组共用无人机与距离。未知型号按 Mk-I 限制，无设备时允许预览。
+function Mining.settings(base, list, feed)
+    local tier, unknown
+    for _, d in ipairs(list) do
+        if d.kind == "miner" and not d.gone and d.state ~= "offline" then
+            if not d.tier then unknown = true end
+            tier = math.min(tier or 3, d.tier or 1)
+        end
+    end
+    feed = feed or {}
+    return {MINER_TIER = tier or 3, preview = not tier, unknown = unknown,
+        MINER_PARALLELS = math.min(base.MINER_PARALLELS, 2 ^ (tier or 3)),
+        MINER_COMPUTE = feed.compute or base.MINER_COMPUTE,
+        PLASMA_LEVEL = feed.level or base.PLASMA_LEVEL, plasmaSource = feed.source}
+end
+
 function Mining.context(snap)
-    local s, stock = cfg.clone(snap.tunables), nil
+    local stock
     local side = snap.sides.item
     if side.droneKnown then
         stock = side.usableDrones or side.droneStock
     end
-    for _, d in ipairs(snap.devices.list) do
-        if d.kind == "miner" and d.state ~= "offline" and d.tier then s.MINER_TIER = math.min(s.MINER_TIER, d.tier) end
-    end
-    return s, stock
+    return Mining.settings(snap.tunables, snap.devices.list, side.plasma), stock
 end
 
 return Mining

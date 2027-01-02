@@ -42,14 +42,6 @@ local function validMapping(kind, semantic, key)
         and type(key) == "string" and key ~= "" and (kind ~= "miner" or not reserved(key))
 end
 
-local function tierOf(name)
-    local s = normKey(name):gsub("name$", "")
-    local suffix = s:match("projectmoduleminer(.*)$") or s
-    local mark = suffix:match("mk([i123]+)$") or suffix:match("tier([123])$")
-        or suffix:match("t([123])$") or suffix:match("^([i123]+)$")
-    return ({i = 1, ii = 2, iii = 3, ["1"] = 1, ["2"] = 2, ["3"] = 3})[mark]
-end
-
 local function sortedKeys(t)
     local ks = {}
     for k in pairs(t) do ks[#ks + 1] = k end
@@ -146,6 +138,7 @@ local function new(env, ctx, devices, alerts, log)
 
     -- 对单个泵/矿机执行 getParameters 发现键集；键集变化时重建映射并告警
     function self.discover(rec)
+        if rec then rec.paramsAt = nil end
         if not rec then return false, "无设备" end
         local ok, params = devices.safe(rec, "getParameters")
         if not ok then
@@ -157,7 +150,7 @@ local function new(env, ctx, devices, alerts, log)
             return false, err
         end
         if type(params) ~= "table" then return false, "参数表无效" end
-        rec.params = cfg.sanitize(params)
+        rec.params, rec.paramsAt = cfg.sanitize(params), ctx.now
         local ks = state[rec.kind]
         if not ks then return true end
         local newKeys = sortedKeys(rec.params)
@@ -235,7 +228,7 @@ local function new(env, ctx, devices, alerts, log)
                 "readback:" .. rec.address .. ":" .. key)
             return false, "读回失败: " .. tostring(params)
         end
-        rec.params = cfg.sanitize(params)
+        rec.params, rec.paramsAt = cfg.sanitize(params), ctx.now
         local actual = params[key]
         if not valuesEqual(actual, value) then
             alerts.raise("PARAM_READBACK", "error",
@@ -248,13 +241,7 @@ local function new(env, ctx, devices, alerts, log)
     end
 
     local function parallels(rec, value)
-        local tier = rec.tier
-        if not tier then
-            local ok, name = devices.safe(rec, "getName")
-            if ok then tier = tierOf(name) end
-        end
-        local configured = cfg.CONFIG.MINER_TIER or 1
-        local limit = PARALLEL_LIMITS[math.min(tier or configured, configured)] or PARALLEL_LIMITS[1]
+        local limit = PARALLEL_LIMITS[rec.tier] or PARALLEL_LIMITS[1]
         return math.max(1, math.min(limit, math.floor(tonumber(value) or 1)))
     end
 

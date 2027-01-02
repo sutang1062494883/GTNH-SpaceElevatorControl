@@ -62,6 +62,10 @@ local function detail(dc, ctx, r, t)
     local params = item and ("无人机 T" .. (t.droneLevel or "-") .. "   距离 " .. (t.distance or "-")) or ("星球 " .. (t.planet or "-") .. "   气体 " .. (t.gas or "-"))
     local ore = item and Mining.items[Mining.index(t.oreKey or t.key)]
     local mode = Mining.modes[t.strategy] or "手动"
+    if t.processConfirmed then
+        mode = "收率未知"
+        params = params .. "  开采 " .. (ore and ore[1] or "?") .. "，成品收率未知"
+    end
     local toggle = {t.review and "核对绑定" or t.enabled and "停用目标" or "启用目标", "target.toggleEnabled", t, {fg = t.enabled and C.YELLOW or C.GREEN}}
     local secondary = t.preset and {"恢复默认参数", "target.resetBatch", t} or {"删除目标", "target.removeOpen", t, {fg = C.RED}}
     if t.suspendedUntil then secondary = {"解除挂起", "target.resume", t, {fg = C.CYAN}} end
@@ -74,7 +78,7 @@ local function detail(dc, ctx, r, t)
         W.text(dc, x, yy, w - 9, stockLine("产物库存", t.cur, t.goal, w - 9), C.TEXT, C.PANEL)
         W.text(dc, x + w - 9, yy, 9, t.stockError and "--" or percent(ratio), accent, C.PANEL, "right")
         local limit = (t.rawLimit or 0) > 0 and t.rawLimit
-        W.text(dc, x, yy + 1, w, stockLine("原矿库存", t.rawCur, limit, w), t.capped and C.YELLOW or C.CYAN, C.PANEL)
+        W.text(dc, x, yy + 1, w, stockLine("开采库存", t.rawCur, limit, w), t.capped and C.YELLOW or C.CYAN, C.PANEL)
     end
     if compact then
         W.frame(dc, r, "目标详情", accent)
@@ -118,7 +122,7 @@ local function detail(dc, ctx, r, t)
         W.text(dc, x, hintY, w, msg, C.YELLOW, C.PANEL)
     elseif item then
         local hint = t.review and (t.reviewReason or "请重新选矿或核对采矿距离") or t.stockError or t.limitError or t.planError or
-            (mode .. (ore and "  /  " .. ore[1] or "") .. (t.rate and string.format("  %.4g 个/秒", t.rate) or ""))
+            (mode .. (ore and "  /  " .. ore[1] or "") .. (t.rate and string.format("  采 %.4g 个/秒", t.rate) or ""))
         W.text(dc, x, hintY, w, hint, (t.review or t.stockError or t.limitError or t.planError) and C.YELLOW or C.PURPLE, C.PANEL)
     end
     W.progress(dc, x, y + top - 2, w, ratio, {fg = accent, bg = C.PANEL})
@@ -192,7 +196,7 @@ function M.render(dc, ctx)
         local fg = row and (row.enabled and C.BRIGHT or C.DIM) or C.DIM
         W.text(dc, x + 3, yy, (dual and rawX or stockX) - x - 4, row and row.label or "名称", fg, bg)
         if dual then
-            local raw = row and Theme.shortNum(row.rawCur) or "原矿库存"
+            local raw = row and Theme.shortNum(row.rawCur) or "开采库存"
             local color = row and row.kind == "item" and row.enabled and (row.capped and C.YELLOW or C.CYAN) or C.DIM
             W.text(dc, rawX, yy, colW, raw, color, bg, "right")
         end

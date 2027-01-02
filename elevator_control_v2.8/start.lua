@@ -6,7 +6,7 @@ local source = (info and info.source or ""):gsub("^@", "")
 local cwd = shell.getWorkingDirectory()
 local dir = path:match("^(.*)/start%.lua$") or source:match("^(.*)/start%.lua$")
 if not dir then
-    dir = fs.exists(cwd .. "/elevator_control_v2.7/main.lua") and cwd .. "/elevator_control_v2.7" or cwd
+    dir = fs.exists(cwd .. "/elevator_control_v2.8/main.lua") and cwd .. "/elevator_control_v2.8" or cwd
 end
 local main, err = loadfile(dir .. "/main.lua")
 if not main then error(err, 0) end

@@ -138,7 +138,7 @@ local function inventory(dc, ctx, r, list, done, producing)
             elseif t.stockError or t.limitError then status, fg = "ME异常", C.RED
             elseif t.waiting then status, fg = "待机", C.CYAN
             elseif t.holding and t.satisfied then status, fg = "达标", C.GREEN
-            elseif t.capped then status, fg = "原矿满", C.YELLOW
+            elseif t.capped then status, fg = "已限采", C.YELLOW
             elseif t.planError then status, fg = "无方案", C.YELLOW
             elseif producing[t.key] == "partial" then status, fg = "部分", C.YELLOW
             elseif producing[t.key] then status, fg = "生产中", C.GREEN

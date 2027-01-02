@@ -208,6 +208,16 @@ local function new(env, ctx, devices, alerts, log)
         return prefetchFluids(rec)
     end
 
+    -- 只读复用本轮的主网流体快照；失败时不得将上轮数据当作零库存。
+    function self.fluidSnapshot()
+        if not fluidFail and fluidSnap and now() - fluidSnapTime < CONFIG.STOCK_TTL then return fluidSnap end
+    end
+
+    function self.singleFluidOnly()
+        local rec = fluidInterface()
+        return rec and not callable(rec.proxy.getFluidsInNetwork) and callable(rec.proxy.getFluidInNetwork)
+    end
+
     function self.getFluid(name)
         local rec, err = fluidInterface()
         if not rec then return nil, err end
